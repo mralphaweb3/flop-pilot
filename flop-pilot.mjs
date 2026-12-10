@@ -35,7 +35,8 @@ import * as sdk from "@flop-labs/sdk";
 // 1. CONSTANTS & DEFAULT BUNDLED MINERS
 // ============================================================================
 
-const VERSION = "1.1.1";
+const VERSION = "1.2.0";
+const DEFAULT_MAX_TOKENS = 1024;
 const UNIT = 10n ** 18n;
 const TESTNET_GENESIS = "0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800";
 const RPC_DEFAULT = process.env.FLOP_RPC || "wss://testnet.flop.network";
@@ -66,12 +67,17 @@ const CAP_REASONS = ["agent_daily_cap", "daily_cap", "agent_spend_missing"];
 const DEFAULT_PRICE = { flopPerGn: 20000000000n, gnPerToken: 30n };
 const UA = `flop-pilot/${VERSION}`;
 
+// High-compute, structured prompts designed to maximize verified G_n processed
+// per session under the updated FLOP testnet voucher scoring formula.
 const PROMPTS = [
-  "Write one short motivating sentence for today.",
-  "What is a blockchain? Explain in two sentences.",
-  "What is an AI agent? Explain briefly.",
-  "Give three short tips for focused work.",
-  "Explain the difference between a GPU and a CPU in one sentence.",
+  "Provide a comprehensive technical comparison of Byzantine Fault Tolerant (BFT) consensus protocols (PBFT, Tendermint/CometBFT, HotStuff, and GRANDPA). Cover message complexity, finality guarantees, liveness under network partitions, validator scaling bottlenecks, and real-world trade-offs in modular blockchains. Structure your response into clear numbered sections with concise technical examples.",
+  "Design a fault-tolerant distributed inference marketplace where independent GPU miners serve LLM requests via on-chain payment channels. Detail the full lifecycle: cryptographic capability attestation, escrow sizing, optimistic settlement with challenge windows, slashing conditions for dishonest outputs, and latency-aware routing. Explain edge cases and mitigation strategies in depth.",
+  "Write a detailed engineering guide comparing modern GPU memory hierarchies and Transformer inference optimization techniques. Explain KV-cache memory growth, PagedAttention, continuous batching, speculative decoding, FP8/INT4 quantization trade-offs, and tensor vs. pipeline parallelism. Include concrete formulas and practical bottleneck diagnostics.",
+  "Analyze the architecture of verifiable state machines and zero-knowledge rollups versus optimistic rollups. Break down data availability sampling, fraud proofs vs. validity proofs, prover hardware economics, sequencer decentralization, and cross-domain bridge security assumptions. Conclude with a structured comparison matrix of security and latency trade-offs.",
+  "Explain how modern Rust and WebAssembly runtimes achieve deterministic execution for decentralized compute networks. Cover memory sandboxing, gas metering, floating-point determinism challenges, host-function FFI overhead, and strategies for preventing resource exhaustion attacks. Provide concrete architectural patterns and security checklists.",
+  "Provide an in-depth technical breakdown of cryptographic identity systems using Ed25519, did:key, and Polkadot SS58 encoding. Detail key derivation, scrypt keystore encryption parameters, nonce replay protection in signed HTTP APIs, and threat models for local-only wallet agents versus browser extensions. Include best practices for key lifecycle management.",
+  "Compare peer-to-peer networking stacks used in decentralized infrastructure, specifically libp2p (GossipSub, Kademlia DHT, Noise, QUIC) against traditional client-server load balancing. Explain NAT traversal, eclipse attack mitigation, message deduplication, and bandwidth optimization for high-throughput decentralized compute coordination.",
+  "Write a thorough technical post-mortem playbook for diagnosing and preventing tail-latency spikes in distributed RPC and WebSocket gateways. Cover connection pooling, backpressure, rate-limiting algorithms (token bucket vs. sliding window), circuit breakers, graceful degradation, and observability metrics that catch saturation early.",
 ];
 
 const BUNDLED_MINERS = [
@@ -1100,9 +1106,7 @@ async function refreshWalletStatus() {
   } finally {
     await client.disconnect();
   }
-}
-
-async function taskScanMiners({ maxPerSession = "1", perSession = "0.9", model = "", allowUnproven = false }) {
+async function taskScanMiners({ maxPerSession = "1", perSession = "0.9", maxTokens = DEFAULT_MAX_TOKENS, model = "", allowUnproven = false }) {
   emitLog(`Connecting to ${state.rpc} to scan miners...`);
   const api = await connectReadOnly();
   try {
@@ -1110,13 +1114,15 @@ async function taskScanMiners({ maxPerSession = "1", perSession = "0.9", model =
     emitLog(`Probing ${candidates.length} miners (signed proof, on-chain capacity & FLOPScan)...`);
     const maxCap = parseFlop(maxPerSession, "Max per session");
     const per = parseFlop(perSession, "Per session");
+    const tokens = Math.max(128, Math.min(2048, Number(maxTokens) || DEFAULT_MAX_TOKENS));
+    const avgPromptChars = Math.round(PROMPTS.reduce((sum, x) => sum + x.length, 0) / PROMPTS.length) + 12;
     const ranking = await evaluateMiners(api, candidates, {
       perSession: per,
       maxPerSession: maxCap,
       remaining: maxCap,
       available: maxCap,
-      maxTokens: 128,
-      promptChars: 80,
+      maxTokens: tokens,
+      promptChars: avgPromptChars,
       model,
       allowUnproven,
       catalog: await loadCatalog(),
@@ -1258,13 +1264,13 @@ async function taskSpend(opts) {
   const perSession = parseFlop(opts.perSession ?? "0.9", "Per session");
   const maxPerSession = parseFlop(opts.maxPerSession ?? "1", "Max per session");
   const maxSessions = Math.max(1, Math.min(50, Number(opts.sessions) || 1));
+  const maxTokens = Math.max(128, Math.min(2048, Number(opts.maxTokens) || DEFAULT_MAX_TOKENS));
   const model = typeof opts.model === "string" ? opts.model.trim() : "";
   const autoClaim = opts.autoClaim === true;
   const ignoreFees = opts.ignoreFees === true;
   const allowUnproven = opts.allowUnproven === true;
 
-  emitLog(`Starting farming run: budget ${formatFlop(budget, 4)} FLOP, per-session ${formatFlop(perSession, 4)}–${formatFlop(maxPerSession, 4)} FLOP, max ${maxSessions} sessions.`);
-  const client = await connectSigner(state.pair);
+  emitLog(`Starting farming run: budget ${formatFlop(budget, 4)} FLOP, per-session ${formatFlop(perSession, 4)}–${formatFlop(maxPerSession, 4)} FLOP, max ${maxSessions} sessions, ${maxTokens} max tokens.`);
   try {
     const journal = openJournal(state.address);
     for (const entry of pendingEntries(journal)) {
@@ -1339,7 +1345,7 @@ async function taskSpend(opts) {
       const pool = candidates.filter((c) => !cooldown.has(c.address));
       emitLog(`Evaluating ${pool.length} candidate miners for session #${n}...`);
       const ranking = await evaluateMiners(client.api, pool, {
-        perSession, maxPerSession, remaining, available, maxTokens: 128, promptChars: prompt.length + 12,
+        perSession, maxPerSession, remaining, available, maxTokens, promptChars: prompt.length + 12,
         model, allowUnproven, catalog,
       });
 
@@ -1367,7 +1373,7 @@ async function taskSpend(opts) {
       };
 
       try {
-        const result = await runOneDirectSession(client, journal, entry, chosen, prompt, 128);
+        const result = await runOneDirectSession(client, journal, entry, chosen, prompt, maxTokens);
         entry.channelId ??= u8aToHex(result.channelId);
         entry.seenOnChain = true;
         entry.settleTx = result.settleTx;
@@ -1918,6 +1924,10 @@ const DASHBOARD_HTML = `<!doctype html>
           <input type="text" id="sp-max" value="1">
         </div>
       </div>
+      <div>
+        <label for="sp-tokens">Max Output Tokens (G_n Voucher Boost, 128–2048)</label>
+        <input type="number" id="sp-tokens" value="1024" min="128" max="2048" step="128">
+      </div>
       <div style="display:flex;gap:16px;flex-wrap:wrap">
         <label class="check"><input type="checkbox" id="sp-autoclaim"> Auto-claim if balance runs low</label>
         <label class="check"><input type="checkbox" id="sp-ignorefees"> Ignore high fee warning</label>
@@ -2303,8 +2313,15 @@ $("btn-spend").onclick = () => api("/api/spend", {
   perSession: $("sp-per").value,
   maxPerSession: $("sp-max").value,
   sessions: Number($("sp-sessions").value) || 1,
+  maxTokens: Number($("sp-tokens").value) || 1024,
   autoClaim: $("sp-autoclaim").checked,
   ignoreFees: $("sp-ignorefees").checked,
+}).catch((e) => appendLog({ ts: "NOW", level: "error", message: e.message }));
+
+$("btn-miners").onclick = () => api("/api/miners", {
+  perSession: $("sp-per").value,
+  maxPerSession: $("sp-max").value,
+  maxTokens: Number($("sp-tokens").value) || 1024,
 }).catch((e) => appendLog({ ts: "NOW", level: "error", message: e.message }));
 
 $("btn-miners").onclick = () => api("/api/miners", {
