@@ -60,7 +60,7 @@
         <div>
           <div class="flex items-center gap-2">
             <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-white">FLOP Pilot Studio</h1>
-            <span class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-surface2 border border-border text-cyan-300">v1.1.0</span>
+            <span class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-surface2 border border-border text-cyan-300">v1.2.0</span>
           </div>
           <p class="text-xs sm:text-sm text-slate-400">100% browser-side Ed25519 DID, FLOP Wallet &amp; Testnet Farming Hub</p>
         </div>
@@ -317,6 +317,68 @@ node flop-pilot.mjs</pre>
       <div class="rounded-xl bg-red-500/10 border border-red-500/25 p-3.5 text-xs text-red-200">
         <strong class="text-red-100">Do not upload your backup file or wallet key to sites, Telegram bots, or apps whose code you cannot inspect.</strong>
         Whoever holds your key can act as your identity and spend from your FLOP address. Use your wallet file only on this page, in open-source tools running locally on your own computer (such as FLOP Pilot), or in official FLOP tools.
+      </div>
+    </section>
+
+    <!-- Step 5: Account Performance Report (Daily / Weekly / Monthly + Line Chart) -->
+    <section id="step5" class="rounded-2xl bg-surface border border-border p-5 sm:p-6 mt-5 shadow-lg">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3">
+        <div class="flex items-center gap-3">
+          <span class="w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-400 font-mono font-bold text-sm flex items-center justify-center">5</span>
+          <div>
+            <h2 class="text-lg font-bold text-white">Account Performance Report</h2>
+            <p class="text-xs text-slate-400">Daily (24H), Weekly (7D) &amp; Monthly (30D) settled inference spend with interactive line chart.</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button id="web-pf-24h" onclick="setWebPerfRange('24h')" class="px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-semibold transition">24H</button>
+          <button id="web-pf-7d" onclick="setWebPerfRange('7d')" class="px-3 py-1.5 rounded-lg bg-surface2 border border-border text-slate-400 text-xs font-semibold transition">7D</button>
+          <button id="web-pf-30d" onclick="setWebPerfRange('30d')" class="px-3 py-1.5 rounded-lg bg-surface2 border border-border text-slate-400 text-xs font-semibold transition">30D</button>
+        </div>
+      </div>
+
+      <!-- Public Address Input + Safe Local Journal Option -->
+      <div class="flex flex-col sm:flex-row gap-2.5 mb-3">
+        <input id="perf-addr" type="text" placeholder="Paste any public FLOP SS58 address (5...)"
+               class="flex-1 px-3.5 py-2.5 rounded-xl bg-bg border border-border text-xs sm:text-sm font-mono text-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+        <button id="btn-perf-fetch" class="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-bold transition shrink-0">
+          Fetch from FLOPScan
+        </button>
+        <button id="btn-perf-journal" class="px-4 py-2.5 rounded-xl bg-surface2 hover:bg-slate-800 border border-border text-slate-200 text-xs sm:text-sm font-semibold transition shrink-0">
+          Load Local Journal (.json)
+        </button>
+        <input id="file-journal" type="file" accept=".json,application/json" class="hidden" />
+      </div>
+
+      <p class="text-[11px] text-slate-500 mb-4">
+        <strong class="text-slate-300">Privacy &amp; Security:</strong> FLOPScan lookup sends only your public address (no keys). Local journal (<code class="font-mono text-slate-300">~/.flop-pilot/journal-*.json</code>) contains no private keys and is parsed 100% offline in your browser. Never select a wallet or backup file here.
+      </p>
+
+      <div id="perf-msg" class="hidden rounded-xl p-3 text-xs sm:text-sm mb-4"></div>
+
+      <!-- Summary Metrics -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+        <div class="rounded-xl bg-bg border border-border p-3.5">
+          <div class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Settled Spend</div>
+          <div id="web-pf-spent" class="font-mono text-xl font-bold text-emerald-400 mt-1">0.0000 FLOP</div>
+        </div>
+        <div class="rounded-xl bg-bg border border-border p-3.5">
+          <div class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Settled Sessions</div>
+          <div id="web-pf-settled" class="font-mono text-xl font-bold text-white mt-1">0</div>
+        </div>
+        <div class="rounded-xl bg-bg border border-border p-3.5">
+          <div class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Refunded / Failed</div>
+          <div id="web-pf-refunded" class="font-mono text-xl font-bold text-amber-400 mt-1">0</div>
+        </div>
+      </div>
+
+      <!-- Pure SVG Line Chart (Zero external chart libraries) -->
+      <div class="rounded-xl bg-[#07090d] border border-border p-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-400 mb-2">
+          <span id="web-pf-title">Last 24 Hours · Settled FLOP Spend</span>
+          <span id="web-pf-hover" class="text-emerald-400">Hover over points to inspect</span>
+        </div>
+        <div id="web-pf-chart" class="w-full"></div>
       </div>
     </section>
 
@@ -619,6 +681,7 @@ function unlockSections() {
     $('did-out').textContent = ID.did;
     $('addr-out').textContent = ID.addr;
     $('flopscan-link').href = 'https://testnet.flopscan.io/account/' + encodeURIComponent(ID.addr);
+    if (!$('perf-addr').value.trim()) $('perf-addr').value = ID.addr;
   }
 }
 
@@ -834,6 +897,236 @@ $('btn-new-claim').onclick = generateClaim;
 $('tab-sh').onclick = () => { cmdOs = 'sh'; renderClaimCmd(); };
 $('tab-ps').onclick = () => { cmdOs = 'ps'; renderClaimCmd(); };
 $('btn-copy-claim').onclick = () => copyValue('claim-cmd', $('btn-copy-claim'));
+
+// ============================================================================
+// STEP 5: ACCOUNT PERFORMANCE REPORT (DAILY / WEEKLY / MONTHLY + SVG CHART)
+// ============================================================================
+const SS58_RE = /^5[1-9A-HJ-NP-Za-km-z]{47}$/;
+const SCORE_START_BLOCK = 448897;
+let WEB_PERF_RECORDS = [];
+let WEB_PERF_RANGE = '24h';
+
+function parseFlopBig(v) {
+  if (v === null || v === undefined) return 0n;
+  const s = String(v).trim();
+  if (/^\d+$/.test(s)) return BigInt(s);
+  const m = /^(\d+)(?:\.(\d{1,18}))?$/.exec(s);
+  if (!m) return 0n;
+  return BigInt(m[1]) * (10n ** 18n) + (m[2] ? BigInt(m[2].padEnd(18, '0')) : 0n);
+}
+
+function normalizeRecords(rawList) {
+  const out = [];
+  for (const r of (Array.isArray(rawList) ? rawList : [])) {
+    const blockNum = Number(r.blockNumber ?? r.settledBlock ?? r.openedBlock ?? 0);
+    if (blockNum > 0 && blockNum < SCORE_START_BLOCK) continue;
+    const rawTs = r.updatedAt ?? r.finishedAt ?? r.closedAt ?? r.createdAt ?? r.openedAt;
+    const ts = typeof rawTs === 'number' ? (rawTs < 1e12 ? rawTs * 1000 : rawTs) : Date.parse(rawTs);
+    if (!Number.isFinite(ts)) continue;
+    const st = String(r.paymentStatus || r.status || '').toLowerCase();
+    const isSettled = st === 'paid' || st === 'settled';
+    const isRefunded = st === 'refunded' || st === 'failed';
+    if (!isSettled && !isRefunded) continue;
+    const amtBig = isSettled ? parseFlopBig(r.minerPaid ?? r.paidAmount ?? r.escrow ?? '0') : 0n;
+    out.push({ ts, settled: isSettled, refunded: isRefunded, amtBig });
+  }
+  return out;
+}
+
+function computeWebPerf(records, range) {
+  const nowMs = Date.now();
+  const cfg = range === '24h'
+    ? { count: 12, stepMs: 2 * 3600e3, fmt: (d) => `${String(d.getHours()).padStart(2, '0')}:00`, title: 'Last 24 Hours · Settled FLOP Spend' }
+    : range === '7d'
+    ? { count: 7, stepMs: 24 * 3600e3, fmt: (d) => `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`, title: 'Last 7 Days · Settled FLOP Spend' }
+    : { count: 30, stepMs: 24 * 3600e3, fmt: (d) => `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`, title: 'Last 30 Days · Settled FLOP Spend' };
+
+  const startMs = nowMs - cfg.count * cfg.stepMs;
+  const buckets = Array.from({ length: cfg.count }, (_, i) => ({
+    label: cfg.fmt(new Date(startMs + i * cfg.stepMs)),
+    spentBig: 0n,
+    sessions: 0,
+  }));
+
+  let settledCount = 0, refundedCount = 0, totalBig = 0n;
+  for (const r of records) {
+    if (r.ts < startMs || r.ts > nowMs + 60000) continue;
+    const idx = Math.min(cfg.count - 1, Math.max(0, Math.floor((r.ts - startMs) / cfg.stepMs)));
+    if (r.settled) {
+      settledCount++;
+      totalBig += r.amtBig;
+      buckets[idx].spentBig += r.amtBig;
+      buckets[idx].sessions++;
+    } else if (r.refunded) {
+      refundedCount++;
+    }
+  }
+
+  return {
+    title: cfg.title,
+    settledCount,
+    refundedCount,
+    spentText: formatFlop(totalBig) + ' FLOP',
+    points: buckets.map((b) => ({
+      label: b.label,
+      flop: Number(b.spentBig / (10n ** 14n)) / 10000,
+      sessions: b.sessions,
+    })),
+  };
+}
+
+function renderWebSvgChart(container, points, hoverEl) {
+  container.textContent = '';
+  const W = 720, H = 200, padL = 48, padR = 16, padT = 16, padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  if (!points || points.length === 0) {
+    const d = document.createElement('div');
+    d.className = 'text-center text-xs text-slate-500 py-14 font-mono';
+    d.textContent = 'Enter a FLOP address or load a local journal-*.json to render the chart.';
+    container.appendChild(d);
+    return;
+  }
+
+  const maxVal = Math.max(0.5, ...points.map((p) => p.flop || 0));
+  const niceMax = Math.ceil(maxVal * 10) / 10;
+  const xOf = (i) => padL + (points.length === 1 ? plotW / 2 : (i / (points.length - 1)) * plotW);
+  const yOf = (v) => padT + plotH - ((v || 0) / niceMax) * plotH;
+
+  const ns = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs = {}) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    return node;
+  };
+
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'w-full h-48 block overflow-visible', role: 'img', 'aria-label': 'FLOP Spend Line Chart' });
+
+  const defs = el('defs');
+  const grad = el('linearGradient', { id: 'webFlopGrad', x1: '0', y1: '0', x2: '0', y2: '1' });
+  grad.appendChild(el('stop', { offset: '0%', 'stop-color': '#10b981', 'stop-opacity': '0.35' }));
+  grad.appendChild(el('stop', { offset: '100%', 'stop-color': '#10b981', 'stop-opacity': '0.02' }));
+  defs.appendChild(grad);
+  svg.appendChild(defs);
+
+  for (let g = 0; g <= 4; g++) {
+    const val = (niceMax * (4 - g)) / 4;
+    const y = padT + (plotH * g) / 4;
+    svg.appendChild(el('line', { x1: padL, y1: y, x2: W - padR, y2: y, stroke: '#1e293b', 'stroke-dasharray': '3 4' }));
+    const lbl = el('text', { x: padL - 8, y: y + 4, 'text-anchor': 'end', fill: '#94a3b8', 'font-size': '10.5', 'font-family': 'JetBrains Mono, monospace' });
+    lbl.textContent = val.toFixed(val >= 10 ? 1 : 2);
+    svg.appendChild(lbl);
+  }
+
+  const coords = points.map((p, i) => [xOf(i), yOf(p.flop)]);
+  const lineD = coords.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  const areaD = `${lineD} L${coords[coords.length - 1][0].toFixed(1)},${(padT + plotH).toFixed(1)} L${coords[0][0].toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
+
+  svg.appendChild(el('path', { d: areaD, fill: 'url(#webFlopGrad)' }));
+  svg.appendChild(el('path', { d: lineD, fill: 'none', stroke: '#34d399', 'stroke-width': '2.4', 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+
+  const step = Math.max(1, Math.ceil(points.length / 7));
+  points.forEach((p, i) => {
+    const [x, y] = coords[i];
+    if (i % step === 0 || i === points.length - 1) {
+      const xl = el('text', { x, y: H - 6, 'text-anchor': 'middle', fill: '#94a3b8', 'font-size': '10.5', 'font-family': 'JetBrains Mono, monospace' });
+      xl.textContent = String(p.label || '');
+      svg.appendChild(xl);
+    }
+    const dot = el('circle', { cx: x, cy: y, r: p.flop > 0 ? 4 : 2.5, fill: p.flop > 0 ? '#34d399' : '#334155', stroke: '#07090d', 'stroke-width': '1.5', style: 'cursor:pointer' });
+    const tip = `${p.label} — ${p.flop.toFixed(4)} FLOP (${p.sessions} settled)`;
+    const t = el('title'); t.textContent = tip;
+    dot.appendChild(t);
+    dot.addEventListener('mouseenter', () => { if (hoverEl) hoverEl.textContent = tip; });
+    svg.appendChild(dot);
+  });
+
+  container.appendChild(svg);
+}
+
+function setWebPerfRange(r) {
+  WEB_PERF_RANGE = r;
+  ['24h', '7d', '30d'].forEach((k) => {
+    const b = $('web-pf-' + k);
+    b.className = k === r
+      ? 'px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-semibold transition'
+      : 'px-3 py-1.5 rounded-lg bg-surface2 border border-border text-slate-400 text-xs font-semibold transition';
+  });
+  renderWebPerf();
+}
+
+function renderWebPerf() {
+  const res = computeWebPerf(WEB_PERF_RECORDS, WEB_PERF_RANGE);
+  $('web-pf-title').textContent = res.title;
+  $('web-pf-spent').textContent = res.spentText;
+  $('web-pf-settled').textContent = String(res.settledCount);
+  $('web-pf-refunded').textContent = String(res.refundedCount);
+  $('web-pf-hover').textContent = 'Hover over points to inspect';
+  renderWebSvgChart($('web-pf-chart'), res.points, $('web-pf-hover'));
+}
+
+$('btn-perf-fetch').onclick = async () => {
+  const addr = $('perf-addr').value.trim();
+  const msg = $('perf-msg');
+  if (!SS58_RE.test(addr)) {
+    return setBanner(msg, 'Please enter a valid FLOP SS58 address (starts with 5, 48 characters).', 'err');
+  }
+  setBanner(msg, 'Fetching public session history from FLOPScan…', 'info');
+  const opt = { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' };
+  const encAddr = encodeURIComponent(addr);
+  const endpoints = [
+    `https://testnet.flopscan.io/api/accounts/${encAddr}/sessions?limit=250`,
+    `https://testnet.flopscan.io/api/accounts/${encAddr}`,
+  ];
+  let fetched = null;
+  for (const url of endpoints) {
+    try {
+      const r = await fetch(url, opt);
+      if (!r.ok) continue;
+      const data = await r.json();
+      const arr = Array.isArray(data) ? data : (data.sessions || data.recentSessions || data.items || data.work?.recentSessions);
+      if (Array.isArray(arr)) { fetched = arr; break; }
+    } catch {}
+  }
+  if (fetched === null) {
+    return setBanner(msg,
+      `Could not load directly from FLOPScan (CORS or network restriction). You can inspect your account on ` +
+      `<a href="https://testnet.flopscan.io/account/${encAddr}" target="_blank" rel="noopener" class="text-emerald-400 hover:text-emerald-300 underline font-semibold">FLOPScan ↗</a> ` +
+      `or click <strong>Load Local Journal (.json)</strong> to view your exact offline report.`, 'warn');
+  }
+  WEB_PERF_RECORDS = normalizeRecords(fetched);
+  renderWebPerf();
+  setBanner(msg, `Loaded <strong>${WEB_PERF_RECORDS.length}</strong> scored session record(s) from FLOPScan for <code class="font-mono">${escHtml(addr.slice(0, 10))}…</code>.`, 'ok');
+};
+
+$('btn-perf-journal').onclick = () => $('file-journal').click();
+$('file-journal').onchange = async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const msg = $('perf-msg');
+  try {
+    const obj = JSON.parse(await f.text());
+    if (obj && (obj.encoded || obj.format === 'technocore-did-backup-v1' || obj.data)) {
+      e.target.value = '';
+      return setBanner(msg, 'Security block: That looks like a wallet or backup key file! Only select a public <code>journal-*.json</code> file from <code>~/.flop-pilot</code>.', 'err');
+    }
+    if (!obj || !Array.isArray(obj.channels)) {
+      e.target.value = '';
+      return setBanner(msg, 'Invalid journal file. Select <code>journal-5xxxx.json</code> from your local <code>~/.flop-pilot</code> folder.', 'err');
+    }
+    if (obj.address && SS58_RE.test(obj.address)) $('perf-addr').value = obj.address;
+    WEB_PERF_RECORDS = normalizeRecords(obj.channels);
+    renderWebPerf();
+    setBanner(msg, `Parsed <strong>${WEB_PERF_RECORDS.length}</strong> session(s) 100% locally from <strong>${escHtml(f.name)}</strong>.`, 'ok');
+  } catch {
+    setBanner(msg, 'Could not read JSON file.', 'err');
+  }
+  e.target.value = '';
+};
+
+// Render empty chart frame on load
+renderWebPerf();
 </script>
 </body>
 </html>

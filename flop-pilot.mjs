@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * FLOP Pilot (v1.0.0) — Local Web Dashboard & Automated Agent for FLOP Testnet.
+ * FLOP Pilot (v1.1.0) — Local Web Dashboard & Automated Agent for FLOP Testnet.
  * Built by @MrAlpha_web3 (https://x.com/MrAlpha_web3)
  *
  * Based on Kriptolia FLOP Agent (MIT License, Copyright (c) 2026 KriptoliaTR).
@@ -35,7 +35,7 @@ import * as sdk from "@flop-labs/sdk";
 // 1. CONSTANTS & DEFAULT BUNDLED MINERS
 // ============================================================================
 
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const UNIT = 10n ** 18n;
 const TESTNET_GENESIS = "0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800";
 const RPC_DEFAULT = process.env.FLOP_RPC || "wss://testnet.flop.network";
@@ -393,6 +393,64 @@ function openJournal(address) {
 
 const pendingEntries = (journal) => journal.data.channels.filter((c) => c.channelId && PENDING_STATUSES.includes(c.status));
 
+function buildAnalytics(channels, nowMs = Date.now()) {
+  const list = Array.isArray(channels) ? channels : [];
+  const toFlopNum = (big) => Number(big / 10n ** 14n) / 10000;
+
+  const parseTs = (c) => {
+    const raw = c.finishedAt || c.closedAt || c.createdAt;
+    const t = Date.parse(raw);
+    return Number.isFinite(t) ? t : null;
+  };
+
+  const makeWindow = (bucketCount, bucketMs, labelFn) => {
+    const endMs = nowMs;
+    const startMs = endMs - bucketCount * bucketMs;
+    const buckets = Array.from({ length: bucketCount }, (_, i) => {
+      const bStart = startMs + i * bucketMs;
+      return { label: labelFn(new Date(bStart)), spentBig: 0n, sessions: 0 };
+    });
+
+    let settledCount = 0;
+    let refundedCount = 0;
+    let totalBig = 0n;
+
+    for (const c of list) {
+      const ts = parseTs(c);
+      if (ts === null || ts < startMs || ts > endMs + 60000) continue;
+      const idx = Math.min(bucketCount - 1, Math.max(0, Math.floor((ts - startMs) / bucketMs)));
+      if (c.status === "settled") {
+        let amt = 0n;
+        try { amt = BigInt(c.minerPaid || c.escrow || "0"); } catch { amt = 0n; }
+        settledCount++;
+        totalBig += amt;
+        buckets[idx].spentBig += amt;
+        buckets[idx].sessions++;
+      } else if (c.status === "refunded" || c.status === "failed") {
+        refundedCount++;
+      }
+    }
+
+    return {
+      settledCount,
+      refundedCount,
+      spent: formatFlop(totalBig, 4),
+      points: buckets.map((b) => ({
+        label: b.label,
+        flop: toFlopNum(b.spentBig),
+        sessions: b.sessions,
+      })),
+    };
+  };
+
+  const pad = (n) => String(n).padStart(2, "0");
+  return {
+    "24h": makeWindow(12, 2 * 3600e3, (d) => `${pad(d.getHours())}:00`),
+    "7d": makeWindow(7, 24 * 3600e3, (d) => `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`),
+    "30d": makeWindow(30, 24 * 3600e3, (d) => `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`),
+  };
+}
+
 function journalSummary(journal) {
   const settled = journal.data.channels.filter((c) => c.status === "settled");
   const settling = journal.data.channels.filter((c) => c.status === "settling").length;
@@ -411,6 +469,7 @@ function journalSummary(journal) {
       createdAt: e.createdAt,
     })),
     faucetPending: journal.data.faucet ? journal.data.faucet.nonce : null,
+    analytics: buildAnalytics(journal.data.channels),
   };
 }
 
@@ -1673,6 +1732,15 @@ const DASHBOARD_HTML = `<!doctype html>
     text-align: center; cursor: pointer; background: var(--bg); color: var(--muted); font-size: 13px;
   }
   .dropzone:hover { border-color: var(--primary); color: var(--text); }
+  .perf-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  .perf-box { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 11px 13px; }
+  .perf-box .lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .perf-box .val { font-size: 19px; font-weight: 700; font-family: var(--mono); margin-top: 3px; }
+  .chart-wrap { background: #07090d; border: 1px solid var(--border); border-radius: 10px; padding: 12px 12px 8px; position: relative; }
+  .chart-readout { font-family: var(--mono); font-size: 12px; color: var(--muted); min-height: 18px; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .chart-svg { width: 100%; height: 195px; display: block; overflow: visible; }
+  .chart-dot { cursor: pointer; transition: r .12s ease; }
+  .chart-dot:hover { r: 6; }
   footer {
     margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--border);
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
@@ -1702,7 +1770,7 @@ const DASHBOARD_HTML = `<!doctype html>
       </div>
       <div>
         <h1>FLOP Pilot <span style="font-size:12px;color:var(--muted);font-weight:500">v__PILOT_VERSION__</span></h1>
-        <p>Local-only FLOP Testnet Agent Dashboard · 127.0.0.1 · Built by <a href="https://x.com/MrAlpha_web3" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:none;font-weight:600">@MrAlpha_web3</a></p>
+        <p>Local-only FLOP Testnet Agent Dashboard · 127.0.0.1 · Built by <a href="https://x.com/MrAlpha_web3" target="_blank" rel="noopener" style="color:#4ade80;text-decoration:underline;font-weight:600">@MrAlpha_web3</a></p>
       </div>
     </div>
     <div class="btns">
@@ -1890,6 +1958,41 @@ const DASHBOARD_HTML = `<!doctype html>
       </div>
     </div>
 
+    <div class="card full" id="perf-card">
+      <div class="card-head" style="flex-wrap:wrap">
+        <div>
+          <h2>6. Performance Report &amp; Spend Chart</h2>
+          <p class="desc" style="margin-top:2px">100% local analytics computed from your on-disk wallet journal (no external chart scripts).</p>
+        </div>
+        <div class="btns">
+          <button class="tab active" id="pf-24h" onclick="setPerfRange('24h')">Daily (24H)</button>
+          <button class="tab" id="pf-7d" onclick="setPerfRange('7d')">Weekly (7D)</button>
+          <button class="tab" id="pf-30d" onclick="setPerfRange('30d')">Monthly (30D)</button>
+        </div>
+      </div>
+      <div class="perf-summary">
+        <div class="perf-box">
+          <div class="lbl">Settled Spend</div>
+          <div class="val" id="pf-spent" style="color:#4ade80">0.0000 FLOP</div>
+        </div>
+        <div class="perf-box">
+          <div class="lbl">Settled Sessions</div>
+          <div class="val" id="pf-settled">0</div>
+        </div>
+        <div class="perf-box">
+          <div class="lbl">Refunded / Failed</div>
+          <div class="val" id="pf-refunded" style="color:#fbbf24">0</div>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <div class="chart-readout">
+          <span id="pf-range-label">Last 24 Hours · Settled FLOP Spend</span>
+          <span id="pf-hover" style="color:#4ade80">Hover over points to inspect</span>
+        </div>
+        <div id="pf-chart"></div>
+      </div>
+    </div>
+
     <div class="card full">
       <div class="card-head">
         <h2>Live Activity Log</h2>
@@ -1903,7 +2006,7 @@ const DASHBOARD_HTML = `<!doctype html>
 
   <footer>
     <span>Built by <a href="https://x.com/MrAlpha_web3" target="_blank" rel="noopener">@MrAlpha_web3</a> · Keys stay 100% on your machine · Not affiliated with FLOP Labs.</span>
-    <a href="https://flop.finance/official/" target="_blank" rel="noopener" style="color:var(--primary)">Official FLOP Links</a>
+    <a href="https://flop.finance/official/" target="_blank" rel="noopener" style="color:#4ade80;text-decoration:underline">Official FLOP Links</a>
   </footer>
 </div>
 
@@ -1912,8 +2015,8 @@ const TOKEN = "__PILOT_TOKEN__";
 let selectedKeystore = null;
 let walletLoaded = false;
 let runningTask = null;
-
-const $ = (id) => document.getElementById(id);
+let perfAnalytics = null;
+let perfRange = "24h";
 const escHtml = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 
 function switchWalletTab(tab) {
@@ -1969,6 +2072,104 @@ function appendLog(entry) {
 
 function clearLogs() { $("console").innerHTML = ""; }
 
+function setPerfRange(r) {
+  perfRange = r;
+  ["24h", "7d", "30d"].forEach((k) => {
+    const btn = $("pf-" + k);
+    if (btn) btn.classList.toggle("active", k === r);
+  });
+  renderPerf();
+}
+
+function renderSvgLineChart(container, points, hoverEl) {
+  container.textContent = "";
+  const W = 720, H = 195, padL = 48, padR = 16, padT = 16, padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  if (!Array.isArray(points) || points.length === 0) {
+    const empty = document.createElement("div");
+    empty.style.cssText = "text-align:center;color:var(--muted);padding:68px 10px;font-size:13px";
+    empty.textContent = "Unlock your wallet to view performance data.";
+    container.appendChild(empty);
+    return;
+  }
+
+  const maxVal = Math.max(0.5, ...points.map((p) => Number(p.flop) || 0));
+  const niceMax = Math.ceil(maxVal * 10) / 10;
+  const xOf = (i) => padL + (points.length === 1 ? plotW / 2 : (i / (points.length - 1)) * plotW);
+  const yOf = (v) => padT + plotH - ((Number(v) || 0) / niceMax) * plotH;
+
+  const ns = "http://www.w3.org/2000/svg";
+  const el = (tag, attrs = {}) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    return node;
+  };
+
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart-svg", role: "img", "aria-label": "FLOP Spend Line Chart" });
+
+  const defs = el("defs");
+  const grad = el("linearGradient", { id: "flopLineGrad", x1: "0", y1: "0", x2: "0", y2: "1" });
+  grad.appendChild(el("stop", { offset: "0%", "stop-color": "#22c55e", "stop-opacity": "0.35" }));
+  grad.appendChild(el("stop", { offset: "100%", "stop-color": "#22c55e", "stop-opacity": "0.02" }));
+  defs.appendChild(grad);
+  svg.appendChild(defs);
+
+  for (let g = 0; g <= 4; g++) {
+    const val = (niceMax * (4 - g)) / 4;
+    const y = padT + (plotH * g) / 4;
+    svg.appendChild(el("line", { x1: padL, y1: y, x2: W - padR, y2: y, stroke: "#1f2937", "stroke-dasharray": "3 4" }));
+    const lbl = el("text", { x: padL - 8, y: y + 4, "text-anchor": "end", fill: "#8b9bb4", "font-size": "10.5", "font-family": "ui-monospace, monospace" });
+    lbl.textContent = val.toFixed(val >= 10 ? 1 : 2);
+    svg.appendChild(lbl);
+  }
+
+  const coords = points.map((p, i) => [xOf(i), yOf(p.flop)]);
+  const lineD = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const areaD = `${lineD} L${coords[coords.length - 1][0].toFixed(1)},${(padT + plotH).toFixed(1)} L${coords[0][0].toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
+
+  svg.appendChild(el("path", { d: areaD, fill: "url(#flopLineGrad)" }));
+  svg.appendChild(el("path", { d: lineD, fill: "none", stroke: "#4ade80", "stroke-width": "2.4", "stroke-linejoin": "round", "stroke-linecap": "round" }));
+
+  const step = Math.max(1, Math.ceil(points.length / 7));
+  points.forEach((p, i) => {
+    const [x, y] = coords[i];
+    if (i % step === 0 || i === points.length - 1) {
+      const xl = el("text", { x, y: H - 6, "text-anchor": "middle", fill: "#8b9bb4", "font-size": "10.5", "font-family": "ui-monospace, monospace" });
+      xl.textContent = String(p.label || "");
+      svg.appendChild(xl);
+    }
+    const dot = el("circle", { cx: x, cy: y, r: p.flop > 0 ? 4 : 2.5, fill: p.flop > 0 ? "#4ade80" : "#334155", stroke: "#07090d", "stroke-width": "1.5", class: "chart-dot" });
+    const tipText = `${p.label} — ${Number(p.flop || 0).toFixed(4)} FLOP (${p.sessions || 0} settled)`;
+    const title = el("title");
+    title.textContent = tipText;
+    dot.appendChild(title);
+    dot.addEventListener("mouseenter", () => { if (hoverEl) hoverEl.textContent = tipText; });
+    svg.appendChild(dot);
+  });
+
+  container.appendChild(svg);
+}
+
+function renderPerf() {
+  const labels = { "24h": "Last 24 Hours · Settled FLOP Spend", "7d": "Last 7 Days · Settled FLOP Spend", "30d": "Last 30 Days · Settled FLOP Spend" };
+  $("pf-range-label").textContent = labels[perfRange] || "";
+  if (!perfAnalytics || !perfAnalytics[perfRange]) {
+    $("pf-spent").textContent = "0.0000 FLOP";
+    $("pf-settled").textContent = "0";
+    $("pf-refunded").textContent = "0";
+    renderSvgLineChart($("pf-chart"), [], $("pf-hover"));
+    return;
+  }
+  const d = perfAnalytics[perfRange];
+  $("pf-spent").textContent = d.spent + " FLOP";
+  $("pf-settled").textContent = String(d.settledCount);
+  $("pf-refunded").textContent = String(d.refundedCount);
+  $("pf-hover").textContent = "Hover over points to inspect";
+  renderSvgLineChart($("pf-chart"), d.points, $("pf-hover"));
+}
+
 function renderState(s) {
   walletLoaded = !!s.walletLoaded;
   runningTask = s.runningTask;
@@ -2003,6 +2204,8 @@ function renderState(s) {
     $("st-settled").textContent = String(s.status.settled);
     $("st-spent").textContent = "Total spent: " + s.status.spent + " FLOP";
     $("st-pending").textContent = String(s.status.open);
+    perfAnalytics = s.status.analytics || null;
+    renderPerf();
 
     const tbody = $("pending-body");
     if (!s.status.pendingList || s.status.pendingList.length === 0) {
@@ -2018,6 +2221,8 @@ function renderState(s) {
     $("st-settled").textContent = "0";
     $("st-spent").textContent = "Total spent: 0.0000 FLOP";
     $("st-pending").textContent = "0";
+    perfAnalytics = null;
+    renderPerf();
   }
 }
 
