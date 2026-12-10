@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * FLOP Pilot (v1.1.0) — Local Web Dashboard & Automated Agent for FLOP Testnet.
+ * FLOP Pilot (v1.1.1) — Local Web Dashboard & Automated Agent for FLOP Testnet.
  * Built by @MrAlpha_web3 (https://x.com/MrAlpha_web3)
  *
  * Based on Kriptolia FLOP Agent (MIT License, Copyright (c) 2026 KriptoliaTR).
@@ -35,7 +35,7 @@ import * as sdk from "@flop-labs/sdk";
 // 1. CONSTANTS & DEFAULT BUNDLED MINERS
 // ============================================================================
 
-const VERSION = "1.1.0";
+const VERSION = "1.1.1";
 const UNIT = 10n ** 18n;
 const TESTNET_GENESIS = "0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800";
 const RPC_DEFAULT = process.env.FLOP_RPC || "wss://testnet.flop.network";
@@ -2017,6 +2017,8 @@ let walletLoaded = false;
 let runningTask = null;
 let perfAnalytics = null;
 let perfRange = "24h";
+
+const $ = (id) => document.getElementById(id);
 const escHtml = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 
 function switchWalletTab(tab) {
@@ -2107,7 +2109,7 @@ function renderSvgLineChart(container, points, hoverEl) {
     return node;
   };
 
-  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart-svg", role: "img", "aria-label": "FLOP Spend Line Chart" });
+  const svg = el("svg", { viewBox: "0 0 " + W + " " + H, class: "chart-svg", role: "img", "aria-label": "FLOP Spend Line Chart" });
 
   const defs = el("defs");
   const grad = el("linearGradient", { id: "flopLineGrad", x1: "0", y1: "0", x2: "0", y2: "1" });
@@ -2126,8 +2128,8 @@ function renderSvgLineChart(container, points, hoverEl) {
   }
 
   const coords = points.map((p, i) => [xOf(i), yOf(p.flop)]);
-  const lineD = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
-  const areaD = `${lineD} L${coords[coords.length - 1][0].toFixed(1)},${(padT + plotH).toFixed(1)} L${coords[0][0].toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
+  const lineD = coords.map(([x, y], i) => (i === 0 ? "M" : "L") + x.toFixed(1) + "," + y.toFixed(1)).join(" ");
+  const areaD = lineD + " L" + coords[coords.length - 1][0].toFixed(1) + "," + (padT + plotH).toFixed(1) + " L" + coords[0][0].toFixed(1) + "," + (padT + plotH).toFixed(1) + " Z";
 
   svg.appendChild(el("path", { d: areaD, fill: "url(#flopLineGrad)" }));
   svg.appendChild(el("path", { d: lineD, fill: "none", stroke: "#4ade80", "stroke-width": "2.4", "stroke-linejoin": "round", "stroke-linecap": "round" }));
@@ -2141,7 +2143,7 @@ function renderSvgLineChart(container, points, hoverEl) {
       svg.appendChild(xl);
     }
     const dot = el("circle", { cx: x, cy: y, r: p.flop > 0 ? 4 : 2.5, fill: p.flop > 0 ? "#4ade80" : "#334155", stroke: "#07090d", "stroke-width": "1.5", class: "chart-dot" });
-    const tipText = `${p.label} — ${Number(p.flop || 0).toFixed(4)} FLOP (${p.sessions || 0} settled)`;
+    const tipText = String(p.label || "") + " — " + Number(p.flop || 0).toFixed(4) + " FLOP (" + (p.sessions || 0) + " settled)";
     const title = el("title");
     title.textContent = tipText;
     dot.appendChild(title);
