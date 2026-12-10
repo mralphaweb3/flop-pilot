@@ -60,7 +60,7 @@
         <div>
           <div class="flex items-center gap-2">
             <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-white">FLOP Pilot Studio</h1>
-            <span class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-surface2 border border-border text-cyan-300">v1.2.0</span>
+            <span class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-surface2 border border-border text-cyan-300">v1.3.0</span>
           </div>
           <p class="text-xs sm:text-sm text-slate-400">100% browser-side Ed25519 DID, FLOP Wallet &amp; Testnet Farming Hub</p>
         </div>
@@ -382,6 +382,100 @@ node flop-pilot.mjs</pre>
       </div>
     </section>
 
+    <!-- Step 6: Live Rank & Vouchers Leaderboard -->
+    <section id="step6" class="rounded-2xl bg-surface border border-amber-500/35 p-5 sm:p-6 mt-5 shadow-lg">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3">
+        <div class="flex items-center gap-3">
+          <span class="w-7 h-7 rounded-lg bg-amber-500/20 text-amber-400 font-mono font-bold text-sm flex items-center justify-center">6</span>
+          <div>
+            <h2 class="text-lg font-bold text-white">Live Rank &amp; Vouchers Tracker</h2>
+            <p class="text-xs text-slate-400">Check your live testnet vouchers, global rank, Top 1,000 &amp; Top 1% thresholds.</p>
+          </div>
+        </div>
+        <a id="rank-lb-link" href="https://testnet.flopscan.io/leaderboard" target="_blank" rel="noopener"
+           class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-semibold text-emerald-400 hover:text-emerald-300 transition shrink-0">
+          Open FLOPScan Leaderboard ↗
+        </a>
+      </div>
+
+      <!-- Dec 9 New Voucher Formula Notice -->
+      <div class="rounded-xl bg-amber-500/10 border border-amber-500/25 p-3.5 mb-4 text-xs text-amber-200 leading-relaxed">
+        <strong class="text-amber-100">Updated Rule (Dec 9):</strong>
+        <code class="font-mono text-white">vouchers = min(escrow, G_n processed &times; fixed price)</code> &amp; <code class="font-mono text-white">miner != agent</code>.
+        Applies retroactively across testnet — real compute processed counts, not just large escrows.
+      </div>
+
+      <!-- Public Address Lookup -->
+      <div class="flex flex-col sm:flex-row gap-2.5 mb-3">
+        <input id="rank-addr" type="text" placeholder="Paste any public FLOP SS58 address (5...)"
+               class="flex-1 px-3.5 py-2.5 rounded-xl bg-bg border border-border text-xs sm:text-sm font-mono text-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+        <button id="btn-rank-fetch" class="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-bold transition shrink-0">
+          Check Live Rank
+        </button>
+      </div>
+
+      <p class="text-[11px] text-slate-500 mb-4">
+        <strong class="text-slate-300">Security:</strong> Read-only public query (<code class="font-mono text-slate-300">credentials: omit</code>, <code class="font-mono text-slate-300">no-referrer</code>). Only your public SS58 address is checked; no keys or cookies are ever transmitted.
+      </p>
+
+      <div id="rank-msg" class="hidden rounded-xl p-3 text-xs sm:text-sm mb-4"></div>
+
+      <!-- Structured Stats Table (inspired by FLOP Daily Farming Report) -->
+      <div class="rounded-xl bg-bg border border-border divide-y divide-border overflow-hidden">
+        <div class="flex items-center justify-between gap-4 px-4 py-3 text-xs sm:text-sm">
+          <span class="text-slate-400">Your Vouchers</span>
+          <span id="rk-vouchers" class="font-mono font-bold text-emerald-400">—</span>
+        </div>
+        <div class="flex items-center justify-between gap-4 px-4 py-3 text-xs sm:text-sm">
+          <span class="text-slate-400">Live Rank</span>
+          <span id="rk-rank" class="font-mono font-bold text-white">—</span>
+        </div>
+        <div class="flex items-center justify-between gap-4 px-4 py-3 text-xs sm:text-sm">
+          <span class="text-slate-400">Top 1,000 Threshold</span>
+          <span id="rk-top1000" class="font-mono font-semibold text-slate-200">—</span>
+        </div>
+        <div class="flex items-center justify-between gap-4 px-4 py-3 text-xs sm:text-sm">
+          <span class="text-slate-400">Gap to Top 1,000</span>
+          <span id="rk-gap1000" class="font-mono font-semibold text-amber-300">—</span>
+        </div>
+        <div class="flex items-center justify-between gap-4 px-4 py-3 text-xs sm:text-sm">
+          <span class="text-slate-400">Top 1% Threshold</span>
+          <span id="rk-top1pct" class="font-mono font-semibold text-slate-200">—</span>
+        </div>
+        <div class="flex items-center justify-between gap-4 px-4 py-3 text-xs sm:text-sm">
+          <span class="text-slate-400">Gap to Top 1%</span>
+          <span id="rk-gap1pct" class="font-mono font-semibold text-emerald-400">—</span>
+        </div>
+      </div>
+
+      <!-- Offline / Manual Gap Calculator (useful if FLOPScan blocks browser CORS) -->
+      <details class="mt-4 rounded-xl bg-bg/70 border border-border p-3.5 text-xs">
+        <summary class="cursor-pointer font-semibold text-slate-300 select-none">
+          Manual Gap Calculator (use if browser CORS blocks FLOPScan API)
+        </summary>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mt-3">
+          <div>
+            <label for="calc-my-v" class="block text-[11px] text-slate-400 mb-1">Your Vouchers</label>
+            <input id="calc-my-v" type="number" step="0.01" min="0" placeholder="e.g. 94.74"
+                   class="w-full px-3 py-2 rounded-lg bg-surface border border-border font-mono text-xs text-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+          </div>
+          <div>
+            <label for="calc-t1000" class="block text-[11px] text-slate-400 mb-1">Top 1,000 Threshold</label>
+            <input id="calc-t1000" type="number" step="0.01" min="0" placeholder="e.g. 156.74"
+                   class="w-full px-3 py-2 rounded-lg bg-surface border border-border font-mono text-xs text-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+          </div>
+          <div>
+            <label for="calc-t1pct" class="block text-[11px] text-slate-400 mb-1">Top 1% Threshold</label>
+            <input id="calc-t1pct" type="number" step="0.01" min="0" placeholder="e.g. 55.40"
+                   class="w-full px-3 py-2 rounded-lg bg-surface border border-border font-mono text-xs text-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+          </div>
+        </div>
+        <button id="btn-calc-gap" class="mt-3 px-3.5 py-2 rounded-lg bg-surface2 hover:bg-slate-800 border border-border text-emerald-400 font-semibold transition">
+          Calculate Gaps Locally
+        </button>
+      </details>
+    </section>
+
     <!-- Footer -->
     <footer class="mt-10 pt-6 border-t border-border text-xs text-slate-500 space-y-2">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -682,6 +776,7 @@ function unlockSections() {
     $('addr-out').textContent = ID.addr;
     $('flopscan-link').href = 'https://testnet.flopscan.io/account/' + encodeURIComponent(ID.addr);
     if (!$('perf-addr').value.trim()) $('perf-addr').value = ID.addr;
+    if (!$('rank-addr').value.trim()) $('rank-addr').value = ID.addr;
   }
 }
 
@@ -1127,6 +1222,140 @@ $('file-journal').onchange = async (e) => {
 
 // Render empty chart frame on load
 renderWebPerf();
+
+// ============================================================================
+// STEP 6: LIVE RANK & VOUCHERS TRACKER (READ-ONLY PUBLIC LOOKUP + SAFE CALC)
+// ============================================================================
+function parseSafeNum(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const s = String(val).trim();
+  // Convert 18-decimal integer strings (base units) to FLOP/vouchers automatically
+  if (/^\d{15,}$/.test(s)) {
+    try { return Number(BigInt(s) / (10n ** 14n)) / 10000; } catch { return null; }
+  }
+  const n = Number(s);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function updateRankBoard({ vouchers, delta24h, rank, total, top1000, top1pct }) {
+  const fmt = (n) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  if (vouchers !== null) {
+    const deltaStr = delta24h !== null && delta24h > 0 ? ` (+${fmt(delta24h)} in 24h)` : '';
+    $('rk-vouchers').textContent = `${fmt(vouchers)} vouchers${deltaStr}`;
+  } else {
+    $('rk-vouchers').textContent = '—';
+  }
+
+  if (rank !== null) {
+    $('rk-rank').textContent = total !== null
+      ? `#${Math.round(rank).toLocaleString('en-US')} of ${Math.round(total).toLocaleString('en-US')}`
+      : `#${Math.round(rank).toLocaleString('en-US')}`;
+  } else {
+    $('rk-rank').textContent = '—';
+  }
+
+  $('rk-top1000').textContent = top1000 !== null ? `${fmt(top1000)} vouchers` : '—';
+  if (vouchers !== null && top1000 !== null) {
+    const gap = top1000 - vouchers;
+    $('rk-gap1000').textContent = gap <= 0
+      ? `0 · in Top 1,000 (+${fmt(Math.abs(gap))} above)`
+      : `${fmt(gap)} vouchers`;
+    $('rk-gap1000').className = gap <= 0
+      ? 'font-mono font-semibold text-emerald-400'
+      : 'font-mono font-semibold text-amber-300';
+  } else {
+    $('rk-gap1000').textContent = '—';
+  }
+
+  $('rk-top1pct').textContent = top1pct !== null ? `${fmt(top1pct)} vouchers` : '—';
+  if (vouchers !== null && top1pct !== null) {
+    const gap = top1pct - vouchers;
+    $('rk-gap1pct').textContent = gap <= 0
+      ? `0 · in the Top 1% (+${fmt(Math.abs(gap))} above)`
+      : `${fmt(gap)} vouchers`;
+    $('rk-gap1pct').className = gap <= 0
+      ? 'font-mono font-semibold text-emerald-400'
+      : 'font-mono font-semibold text-amber-300';
+  } else {
+    $('rk-gap1pct').textContent = '—';
+  }
+}
+
+$('btn-rank-fetch').onclick = async () => {
+  const addr = $('rank-addr').value.trim();
+  const msg = $('rank-msg');
+  if (!SS58_RE.test(addr)) {
+    return setBanner(msg, 'Please enter a valid public FLOP SS58 address (starts with 5, 48 characters).', 'err');
+  }
+
+  const encAddr = encodeURIComponent(addr);
+  setBanner(msg, 'Querying public FLOPScan rank & voucher data…', 'info');
+  const opt = { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' };
+
+  const accEndpoints = [
+    `https://testnet.flopscan.io/api/leaderboard/${encAddr}`,
+    `https://testnet.flopscan.io/api/vouchers/${encAddr}`,
+    `https://testnet.flopscan.io/api/accounts/${encAddr}`,
+  ];
+  const lbEndpoints = [
+    'https://testnet.flopscan.io/api/leaderboard/summary',
+    'https://testnet.flopscan.io/api/leaderboard?limit=1',
+  ];
+
+  let accData = null;
+  for (const url of accEndpoints) {
+    try {
+      const r = await fetch(url, opt);
+      if (!r.ok) continue;
+      const d = await r.json();
+      if (d && typeof d === 'object') { accData = d; break; }
+    } catch {}
+  }
+
+  let lbData = null;
+  for (const url of lbEndpoints) {
+    try {
+      const r = await fetch(url, opt);
+      if (!r.ok) continue;
+      const d = await r.json();
+      if (d && typeof d === 'object') { lbData = d; break; }
+    } catch {}
+  }
+
+  if (!accData && !lbData) {
+    return setBanner(msg,
+      `FLOPScan API could not be queried directly from this browser (CORS or endpoint change). ` +
+      `View your live rank on <a href="https://testnet.flopscan.io/account/${encAddr}" target="_blank" rel="noopener" class="text-emerald-400 hover:text-emerald-300 underline decoration-emerald-500/50 font-semibold">FLOPScan Account ↗</a> ` +
+      `or <a href="https://testnet.flopscan.io/leaderboard" target="_blank" rel="noopener" class="text-emerald-400 hover:text-emerald-300 underline decoration-emerald-500/50 font-semibold">Leaderboard ↗</a>, ` +
+      `then use the <strong>Manual Gap Calculator</strong> below.`, 'warn');
+  }
+
+  const vouchers = parseSafeNum(accData?.vouchers ?? accData?.agentVouchers ?? accData?.totalVouchers ?? accData?.score);
+  const delta24h = parseSafeNum(accData?.vouchers24h ?? accData?.delta24h ?? accData?.gain24h);
+  const rank = parseSafeNum(accData?.rank ?? accData?.liveRank ?? accData?.position);
+  const total = parseSafeNum(accData?.totalParticipants ?? accData?.totalAccounts ?? lbData?.totalParticipants ?? lbData?.total);
+  const top1000 = parseSafeNum(lbData?.top1000Threshold ?? lbData?.thresholds?.top1000 ?? accData?.top1000Threshold);
+  const top1pct = parseSafeNum(lbData?.top1PctThreshold ?? lbData?.thresholds?.top1Percent ?? accData?.top1PctThreshold);
+
+  updateRankBoard({ vouchers, delta24h, rank, total, top1000, top1pct });
+  setBanner(msg,
+    `Updated live stats for <code class="font-mono">${escHtml(addr.slice(0, 10))}…</code> · ` +
+    `<a href="https://testnet.flopscan.io/account/${encAddr}" target="_blank" rel="noopener" class="text-emerald-400 hover:text-emerald-300 underline decoration-emerald-500/50 font-semibold">Verify on FLOPScan ↗</a>`,
+    'ok'
+  );
+};
+
+$('btn-calc-gap').onclick = () => {
+  const vouchers = parseSafeNum($('calc-my-v').value);
+  const top1000 = parseSafeNum($('calc-t1000').value);
+  const top1pct = parseSafeNum($('calc-t1pct').value);
+  if (vouchers === null) {
+    return setBanner($('rank-msg'), 'Enter your current voucher count in the calculator.', 'err');
+  }
+  updateRankBoard({ vouchers, delta24h: null, rank: null, total: null, top1000, top1pct });
+  setBanner($('rank-msg'), 'Calculated Top 1,000 and Top 1% gaps 100% locally in your browser.', 'ok');
+};
 </script>
 </body>
 </html>
