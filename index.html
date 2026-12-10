@@ -1,0 +1,839 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FLOP Pilot Studio — Built by MrAlpha_web3</title>
+  <!-- Tailwind CSS for clean, responsive styling -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <!-- Crypto libraries for Polkadot JSON Keystore v3 (scrypt + xsalsa20-poly1305) -->
+  <script src="https://cdn.jsdelivr.net/npm/tweetnacl@1.0.3/nacl-fast.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/scrypt-js@3.0.1/scrypt.js"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
+          },
+          colors: {
+            bg: '#0b0e14',
+            surface: '#131823',
+            surface2: '#1a2130',
+            border: '#263044',
+            primary: '#4f7cff',
+          },
+        },
+      },
+    };
+  </script>
+</head>
+<body class="bg-bg text-slate-100 font-sans antialiased min-h-screen selection:bg-primary/30 selection:text-white">
+  <!-- Main Container -->
+  <div class="max-w-4xl mx-auto px-4 sm:px-6 py-8 pb-20">
+    <!-- Header -->
+    <header class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-5 border-b border-border mb-6">
+      <div class="flex items-center gap-3.5">
+        <!-- FLOP Logo (uses ./logo.png if uploaded to GitHub, with exact inline SVG fallback) -->
+        <div class="w-11 h-11 rounded-xl bg-black border border-cyan-500/40 flex items-center justify-center overflow-hidden shrink-0 shadow-lg shadow-cyan-500/15">
+          <img src="./logo.png" alt="FLOP Logo" class="w-full h-full object-cover"
+               onerror="this.classList.add('hidden'); this.nextElementSibling.classList.remove('hidden');" />
+          <svg class="hidden w-9 h-9" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="FLOP Logo">
+            <rect width="100" height="100" fill="#000000"/>
+            <polygon points="30,10 70,10 90,30 90,70 70,90 30,90 10,70 10,30" fill="#10B8DC"/>
+            <line x1="30" y1="10" x2="30" y2="90" stroke="#000000" stroke-width="2.6"/>
+            <line x1="50" y1="10" x2="50" y2="90" stroke="#000000" stroke-width="2.6"/>
+            <line x1="70" y1="10" x2="70" y2="90" stroke="#000000" stroke-width="2.6"/>
+            <line x1="10" y1="30" x2="90" y2="30" stroke="#000000" stroke-width="2.6"/>
+            <line x1="10" y1="50" x2="90" y2="50" stroke="#000000" stroke-width="2.6"/>
+            <line x1="10" y1="70" x2="90" y2="70" stroke="#000000" stroke-width="2.6"/>
+            <rect x="37" y="37" width="26" height="26" rx="5" fill="#000000"/>
+            <line x1="41" y1="59" x2="17" y2="83" stroke="#000000" stroke-width="5.5" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-white">FLOP Pilot Studio</h1>
+            <span class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-surface2 border border-border text-cyan-300">v1.1.0</span>
+          </div>
+          <p class="text-xs sm:text-sm text-slate-400">100% browser-side Ed25519 DID, FLOP Wallet &amp; Testnet Farming Hub</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        <a id="repo-link-top" href="https://github.com" target="_blank" rel="noopener"
+           class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs sm:text-sm font-semibold text-emerald-400 hover:text-emerald-300 transition">
+          <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/></svg>
+          GitHub Repo
+        </a>
+      </div>
+    </header>
+
+    <!-- FLOP Hero Banner (uses ./banner.png if uploaded to GitHub, with crisp vector fallback) -->
+    <div class="rounded-2xl bg-black border border-border overflow-hidden mb-6 shadow-xl">
+      <img src="./banner.png" alt="$FLOP is food for your AI agent" class="w-full max-h-56 object-contain bg-black mx-auto"
+           onerror="this.classList.add('hidden'); this.nextElementSibling.classList.remove('hidden');" />
+      <div class="hidden py-7 px-4 flex flex-col items-center justify-center text-center bg-black">
+        <div class="flex items-center justify-center gap-3 sm:gap-4 mb-3">
+          <span class="font-mono font-extrabold text-4xl sm:text-5xl tracking-[0.14em] text-white select-none">FL</span>
+          <svg class="w-11 h-11 sm:w-14 sm:h-14 shrink-0" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <polygon points="30,10 70,10 90,30 90,70 70,90 30,90 10,70 10,30" fill="#10B8DC"/>
+            <line x1="30" y1="10" x2="30" y2="90" stroke="#000000" stroke-width="2.6"/>
+            <line x1="50" y1="10" x2="50" y2="90" stroke="#000000" stroke-width="2.6"/>
+            <line x1="70" y1="10" x2="70" y2="90" stroke="#000000" stroke-width="2.6"/>
+            <line x1="10" y1="30" x2="90" y2="30" stroke="#000000" stroke-width="2.6"/>
+            <line x1="10" y1="50" x2="90" y2="50" stroke="#000000" stroke-width="2.6"/>
+            <line x1="10" y1="70" x2="90" y2="70" stroke="#000000" stroke-width="2.6"/>
+            <rect x="37" y="37" width="26" height="26" rx="5" fill="#000000"/>
+            <line x1="41" y1="59" x2="17" y2="83" stroke="#000000" stroke-width="5.5" stroke-linecap="round"/>
+          </svg>
+          <span class="font-mono font-extrabold text-4xl sm:text-5xl tracking-[0.14em] text-white select-none">P</span>
+        </div>
+        <p class="font-mono text-xs sm:text-sm tracking-wide text-slate-200">$FLOP is food for your AI agent</p>
+      </div>
+    </div>
+
+    <!-- Top Important Notices (Security, Airdrop Rules & Live Testnet Scoring Status) -->
+    <div class="space-y-3 mb-6">
+      <!-- 1. Security Notice -->
+      <div class="rounded-2xl bg-red-500/10 border border-red-500/30 p-4 text-xs sm:text-sm text-red-200 flex gap-3 items-start">
+        <svg class="w-5 h-5 text-red-400 shrink-0 mt-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z"/></svg>
+        <div>
+          <strong class="font-semibold text-red-100">Only you hold the key.</strong>
+          The key never leaves this page; signing happens 100% in your browser via Web Crypto. This page contacts a server only when you press a check button, sending only public data (your address or RPC queries). If you lose the backup file or passphrase, no one can recover your identity.
+        </div>
+      </div>
+
+      <!-- 2. Airdrop & Sybil Disclaimer -->
+      <div class="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-4 text-xs sm:text-sm text-amber-200 flex gap-3 items-start">
+        <svg class="w-5 h-5 text-amber-400 shrink-0 mt-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z"/></svg>
+        <div>
+          <strong class="font-semibold text-amber-100">This tool is not an airdrop guarantee.</strong>
+          On the FLOP testnet, the agent share is computed <strong>only from settled inference spend</strong>. Claiming faucet FLOP or holding a balance earns nothing on its own. Several identities run by one person count as one participant. This page prepares your identity, wallet file, and faucet claim; your inference spend decides your share.
+        </div>
+      </div>
+
+      <!-- 3. Live Testnet Scoring Status -->
+      <div class="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-4 text-xs sm:text-sm text-emerald-200 flex gap-3 items-start">
+        <svg class="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>
+        <div>
+          <strong class="font-semibold text-emerald-100">Testnet Status (30 November): Scoring has started.</strong>
+          From block <strong class="font-mono text-white">#448,897</strong>, every settled inference payment to an independent miner earns <strong>Agent vouchers</strong>; earlier activity does not count. Use Step 3 for signed agent claims and Step 4 (<strong>FLOP Pilot</strong>) to spend FLOP on miners.
+        </div>
+      </div>
+    </div>
+
+    <!-- Step 1: Create or Load Identity -->
+    <section class="rounded-2xl bg-surface border border-border p-5 sm:p-6 mb-5 shadow-lg">
+      <div class="flex items-center justify-between gap-2 mb-3">
+        <div class="flex items-center gap-3">
+          <span class="w-7 h-7 rounded-lg bg-primary/20 text-primary font-mono font-bold text-sm flex items-center justify-center">1</span>
+          <h2 class="text-lg font-bold text-white">Create or Load Your Identity</h2>
+        </div>
+        <button id="btn-logout" class="hidden px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-xs font-semibold transition">
+          Sign Out
+        </button>
+      </div>
+      <p class="text-xs sm:text-sm text-slate-400 mb-4">
+        The passphrase encrypts your key and is the only thing that opens your backup (minimum 12 characters). <strong class="text-slate-200">Create your identity once</strong> — every new one is a different person.
+      </p>
+
+      <!-- Locked Form -->
+      <div id="step1-locked" class="space-y-4">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="pp1" class="block text-xs font-semibold text-slate-400 mb-1.5">Passphrase (12+ characters)</label>
+            <input id="pp1" type="password" autocomplete="new-password" placeholder="Enter strong passphrase"
+                   class="w-full px-3.5 py-2.5 rounded-xl bg-bg border border-border text-sm font-mono text-white focus:outline-none focus:ring-2 focus:ring-primary" />
+          </div>
+          <div>
+            <label for="pp2" class="block text-xs font-semibold text-slate-400 mb-1.5">Repeat Passphrase (for new identity)</label>
+            <input id="pp2" type="password" autocomplete="new-password" placeholder="Repeat passphrase"
+                   class="w-full px-3.5 py-2.5 rounded-xl bg-bg border border-border text-sm font-mono text-white focus:outline-none focus:ring-2 focus:ring-primary" />
+          </div>
+        </div>
+
+        <div class="flex flex-wrap gap-2.5">
+          <button id="btn-create" class="px-4 py-2.5 rounded-xl bg-primary hover:bg-blue-600 text-white text-sm font-semibold transition shadow-md shadow-primary/20">
+            Create New Identity
+          </button>
+          <button id="btn-pick" class="px-4 py-2.5 rounded-xl bg-surface2 hover:bg-slate-800 border border-border text-slate-200 text-sm font-semibold transition">
+            Load Existing Backup (.json)
+          </button>
+          <input id="file-backup" type="file" accept=".json,application/json" class="hidden" />
+        </div>
+        <p class="text-xs text-slate-500">Already have a <code class="font-mono text-slate-300">technocore-identity-*.json</code> backup? Enter its passphrase in the first box and click Load.</p>
+        <div id="step1-msg" class="hidden rounded-xl p-3 text-xs sm:text-sm"></div>
+      </div>
+
+      <!-- Unlocked Identity Display -->
+      <div id="step1-unlocked" class="hidden space-y-3">
+        <div class="grid grid-cols-1 gap-3">
+          <div class="rounded-xl bg-bg border border-border p-3.5">
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <span class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Public DID (did:key) — safe to share</span>
+              <button onclick="copyValue('did-out', this)" class="px-2.5 py-1 rounded-lg bg-surface2 hover:bg-slate-800 border border-border text-xs font-semibold text-slate-200 transition">Copy</button>
+            </div>
+            <div id="did-out" class="font-mono text-xs sm:text-sm text-emerald-400 break-all"></div>
+          </div>
+          <div class="rounded-xl bg-bg border border-border p-3.5">
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <span class="text-[11px] font-mono uppercase tracking-wider text-slate-400">FLOP Address (SS58 · Prefix 42) — safe to share</span>
+              <div class="flex items-center gap-1.5">
+                <a id="flopscan-link" href="https://testnet.flopscan.io" target="_blank" rel="noopener"
+                   class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-semibold text-emerald-400 hover:text-emerald-300 transition">FLOPScan ↗</a>
+                <button onclick="copyValue('addr-out', this)" class="px-2.5 py-1 rounded-lg bg-surface2 hover:bg-slate-800 border border-border text-xs font-semibold text-slate-200 transition">Copy</button>
+              </div>
+            </div>
+            <div id="addr-out" class="font-mono text-xs sm:text-sm text-blue-400 break-all"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step 2: Download Backup & Wallet Keystore -->
+    <section id="step2" class="rounded-2xl bg-surface border border-border p-5 sm:p-6 mb-5 shadow-lg opacity-45 pointer-events-none transition">
+      <div class="flex items-center gap-3 mb-3">
+        <span class="w-7 h-7 rounded-lg bg-primary/20 text-primary font-mono font-bold text-sm flex items-center justify-center">2</span>
+        <h2 class="text-lg font-bold text-white">Download Backup &amp; Wallet File</h2>
+      </div>
+      <p class="text-xs sm:text-sm text-slate-400 mb-4">
+        <strong class="text-slate-200">Refreshing the page wipes the key from memory.</strong> The backup file and your passphrase are the only way back to your identity. Step 3 stays locked until you download a backup.
+      </p>
+      <div class="flex flex-wrap gap-2.5 mb-3">
+        <button id="btn-dl-backup" class="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-bold transition">
+          Download Encrypted Backup
+        </button>
+        <button id="btn-dl-wallet" class="px-4 py-2.5 rounded-xl bg-primary hover:bg-blue-600 text-white text-sm font-semibold transition">
+          Download Wallet File (flop-wallet.json)
+        </button>
+      </div>
+      <p class="text-xs text-slate-400 leading-relaxed">
+        <strong class="text-slate-300">Wallet file:</strong> imports your DID key into <strong>FLOP Pilot</strong> (Step 4), <strong>Talisman</strong>, <strong>SubWallet</strong>, or <strong>Polkadot.js</strong> (<code class="font-mono text-slate-300">"Import via JSON"</code>). Its password is your DID passphrase. You can also use FLOP's faucet page directly from your browser wallet with this same address. Never share this file or passphrase.
+      </p>
+      <div id="step2-msg" class="hidden mt-3 rounded-xl p-3 text-xs sm:text-sm"></div>
+    </section>
+
+    <!-- Step 3: Check Balance & Faucet Claim -->
+    <section id="step3" class="rounded-2xl bg-surface border border-border p-5 sm:p-6 mb-5 shadow-lg opacity-45 pointer-events-none transition">
+      <div class="flex items-center gap-3 mb-3">
+        <span class="w-7 h-7 rounded-lg bg-primary/20 text-primary font-mono font-bold text-sm flex items-center justify-center">3</span>
+        <h2 class="text-lg font-bold text-white">Get Test FLOP from the Faucet</h2>
+      </div>
+      <p class="text-xs sm:text-sm text-slate-400 mb-4">
+        Your DID is also your FLOP address (same Ed25519 key in Substrate SS58 form). The testnet faucet accepts signed agent claims: <strong class="text-slate-200">1 test FLOP</strong> on your first claim; 24 hours later, <strong class="text-slate-200">10 FLOP</strong> after completing a paid inference session (&ge; 0.5 FLOP) with an independent miner (max 10 FLOP per rolling 24h).
+      </p>
+
+      <!-- Important Route Warning -->
+      <div class="rounded-xl bg-amber-500/10 border border-amber-500/25 p-3.5 mb-4 text-xs text-amber-200">
+        <strong class="text-amber-100">Planning to wait for the Verified-Human route (500–2,000 FLOP)?</strong>
+        Do <strong>not</strong> make an agent claim with this address. On devnet, an address funded through the agent route stayed under agent limits on every route; testnet has not stated an exception yet.
+      </div>
+
+      <div class="flex flex-wrap gap-2.5 mb-4">
+        <button id="btn-check-net" class="px-4 py-2.5 rounded-xl bg-surface2 hover:bg-slate-800 border border-border text-slate-200 text-sm font-semibold transition">
+          Check Balance on Testnet
+        </button>
+        <button id="btn-faucet-status" class="px-4 py-2.5 rounded-xl bg-surface2 hover:bg-slate-800 border border-border text-slate-200 text-sm font-semibold transition">
+          Faucet Status
+        </button>
+        <button id="btn-build-claim" class="px-4 py-2.5 rounded-xl bg-primary hover:bg-blue-600 text-white text-sm font-semibold transition">
+          Prepare Signed Faucet Command
+        </button>
+      </div>
+
+      <div id="net-status-box" class="hidden rounded-xl p-3.5 text-xs sm:text-sm mb-3"></div>
+      <div id="faucet-status-box" class="hidden rounded-xl p-3.5 text-xs sm:text-sm mb-3"></div>
+
+      <!-- Signed Claim Command Output -->
+      <div id="claim-box" class="hidden mt-4 pt-4 border-t border-border space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex gap-1.5">
+            <button id="tab-sh" class="px-3 py-1.5 rounded-lg bg-primary/20 border border-primary/40 text-blue-300 text-xs font-semibold">macOS / Linux</button>
+            <button id="tab-ps" class="px-3 py-1.5 rounded-lg bg-surface2 border border-border text-slate-400 text-xs font-semibold">Windows (PowerShell)</button>
+          </div>
+          <div class="flex gap-2">
+            <button id="btn-copy-claim" class="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold transition">Copy Command</button>
+            <button id="btn-new-claim" class="px-3 py-1.5 rounded-lg bg-surface2 hover:bg-slate-800 border border-border text-slate-200 text-xs font-semibold transition">New Nonce</button>
+          </div>
+        </div>
+        <pre id="claim-cmd" class="p-3.5 rounded-xl bg-bg border border-border font-mono text-xs text-slate-200 overflow-x-auto whitespace-pre-wrap break-all select-all"></pre>
+        <div class="rounded-xl bg-red-500/10 border border-red-500/25 p-3 text-xs text-red-200">
+          <strong>Do not share this claim or command anywhere.</strong> It holds no private key, but this signature authorizes one faucet grant for your address. The faucet never asks for a seed phrase, deposit, or payment.
+        </div>
+      </div>
+
+      <!-- Alternative Browser Wallet & Verified-Human Info -->
+      <div class="mt-4 pt-4 border-t border-border space-y-3 text-xs text-slate-400">
+        <p>
+          <strong class="text-slate-300">Prefer not to use Terminal?</strong> Import your <code class="font-mono text-slate-300">flop-wallet-*.json</code> into Talisman, SubWallet, or Polkadot.js, open <a href="https://faucet.flop.network" target="_blank" rel="noopener" class="text-emerald-400 hover:text-emerald-300 underline decoration-emerald-500/50 font-semibold transition">faucet.flop.network</a>, and click <em>Connect wallet → Request FLOP → Sign</em>. Or simply click <strong>Claim from Faucet</strong> inside FLOP Pilot (Step 4) for automatic 3-hour Patient Mode retries.
+        </p>
+        <div class="rounded-xl bg-bg border border-border p-3.5">
+          <div class="font-semibold text-slate-200 mb-1">Verified-Human Route — 500–2,000 test FLOP</div>
+          <p class="text-slate-400">
+            Verification happens on the official faucet page (Self app phone proof, or EVM wallet with Human Passport / Guild score). <strong>Not open on testnet yet:</strong> Self claims await verified phone proof and a finalized grant.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step 4: Run Local FLOP Pilot Dashboard -->
+    <section class="rounded-2xl bg-gradient-to-b from-surface to-surface2/60 border border-primary/40 p-5 sm:p-6 shadow-xl">
+      <div class="flex items-center gap-3 mb-3">
+        <span class="w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-400 font-mono font-bold text-sm flex items-center justify-center">4</span>
+        <h2 class="text-lg font-bold text-white">Spend FLOP on Inference (FLOP Pilot)</h2>
+      </div>
+      <p class="text-xs sm:text-sm text-slate-300 mb-4">
+        This is the step that determines your airdrop share: settled inference payments to independent miners. Run the open-source <strong class="text-white">FLOP Pilot</strong> local dashboard on your own computer using your downloaded <code class="font-mono text-emerald-300">flop-wallet-*.json</code> file. It automatically finds the least-busy active miner, pays fairly, and refunds any stuck channel.
+      </p>
+
+      <div class="rounded-xl bg-bg border border-border p-4 mb-4 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-mono uppercase tracking-wider text-slate-400">Quick Setup (Node.js 20+ · run in folder with flop-pilot.mjs)</span>
+          <button onclick="copyValue('setup-cmd', this)" class="px-2.5 py-1 rounded-lg bg-surface2 hover:bg-slate-800 border border-border text-xs font-semibold text-slate-200 transition">Copy Commands</button>
+        </div>
+        <pre id="setup-cmd" class="font-mono text-xs text-emerald-300 overflow-x-auto leading-relaxed">npm init -y && npm pkg set type=module
+npm install @flop-labs/sdk@0.16.0 @polkadot/api@^17.0.2 @polkadot/keyring@^14.0.3 @polkadot/util@^14.0.3 @polkadot/util-crypto@^14.0.3
+node flop-pilot.mjs</pre>
+      </div>
+
+      <div class="flex flex-wrap gap-2.5 mb-4">
+        <a id="repo-link-dl" href="https://github.com" target="_blank" rel="noopener"
+           class="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-bold transition">
+          Download flop-pilot.mjs from GitHub
+        </a>
+        <a href="https://nodejs.org" target="_blank" rel="noopener"
+           class="px-4 py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-400 hover:text-emerald-300 text-sm font-semibold transition">
+          Install Node.js LTS
+        </a>
+      </div>
+
+      <!-- Key Safety Warning -->
+      <div class="rounded-xl bg-red-500/10 border border-red-500/25 p-3.5 text-xs text-red-200">
+        <strong class="text-red-100">Do not upload your backup file or wallet key to sites, Telegram bots, or apps whose code you cannot inspect.</strong>
+        Whoever holds your key can act as your identity and spend from your FLOP address. Use your wallet file only on this page, in open-source tools running locally on your own computer (such as FLOP Pilot), or in official FLOP tools.
+      </div>
+    </section>
+
+    <!-- Footer -->
+    <footer class="mt-10 pt-6 border-t border-border text-xs text-slate-500 space-y-2">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <span>
+          Built by
+          <a href="https://x.com/MrAlpha_web3" target="_blank" rel="noopener" class="text-emerald-400 hover:text-emerald-300 underline decoration-emerald-500/50 font-semibold transition">@MrAlpha_web3</a>.
+          Key generation and signing happen 100% in your browser. Not affiliated with FLOP Labs.
+        </span>
+        <a href="https://flop.finance/official/" target="_blank" rel="noopener" class="text-emerald-400 hover:text-emerald-300 underline decoration-emerald-500/50 font-semibold shrink-0 transition">Official FLOP Links</a>
+      </div>
+      <p class="text-[11px] text-slate-600">
+        Open-source (MIT License) · Official FLOP links live only on flop.finance/official. FLOP never asks for a seed phrase or a deposit.
+      </p>
+    </footer>
+  </div>
+
+<script>
+'use strict';
+
+// ============================================================================
+// CONFIGURATION & AUTO-DETECT GITHUB REPO URL
+// ============================================================================
+const TESTNET_GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
+const RPC_URL = 'wss://testnet.flop.network/';
+const FAUCET_BASE = 'https://faucet.flop.network';
+const FAUCET_CLAIM_URL = FAUCET_BASE + '/v1/testnet/agent-claims';
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const SYS_ACCOUNT_PREFIX = '26aa394eea5630e07c48ae0c9558cef7b99d880ec681799c0cf30e8886371da9';
+
+// Auto-detect GitHub repository link when hosted on *.github.io/<repo>
+(function detectRepoLink() {
+  const host = window.location.hostname;
+  if (host.endsWith('.github.io')) {
+    const user = host.replace(/\.github\.io$/, '');
+    const repo = window.location.pathname.split('/').filter(Boolean)[0] || '';
+    const repoUrl = repo ? `https://github.com/${user}/${repo}` : `https://github.com/${user}`;
+    document.getElementById('repo-link-top').href = repoUrl;
+    document.getElementById('repo-link-dl').href = repoUrl;
+  }
+})();
+
+const $ = (id) => document.getElementById(id);
+const enc = new TextEncoder();
+const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+
+// ============================================================================
+// CRYPTO HELPERS (Base58, Base64URL, BLAKE2b, SS58, Polkadot v3 Keystore)
+// ============================================================================
+function b58encode(bytes) {
+  let zeros = 0;
+  while (zeros < bytes.length && bytes[zeros] === 0) zeros++;
+  let n = 0n;
+  for (const b of bytes) n = n * 256n + BigInt(b);
+  let s = '';
+  while (n > 0n) { s = B58[Number(n % 58n)] + s; n /= 58n; }
+  return '1'.repeat(zeros) + s;
+}
+
+function b58decode(s) {
+  let n = 0n;
+  for (const c of s) {
+    const i = B58.indexOf(c);
+    if (i < 0) throw new Error('Invalid base58');
+    n = n * 58n + BigInt(i);
+  }
+  const out = [];
+  while (n > 0n) { out.unshift(Number(n & 255n)); n >>= 8n; }
+  for (const c of s) { if (c !== '1') break; out.unshift(0); }
+  return new Uint8Array(out);
+}
+
+const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const b64urlDec = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+const b64std = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
+const toHex = (u8) => Array.from(u8, (b) => b.toString(16).padStart(2, '0')).join('');
+const fromHex = (h) => Uint8Array.from(String(h).replace(/^0x/, '').match(/../g) || [], (x) => parseInt(x, 16));
+
+// BLAKE2b (RFC 7693) for SS58 checksum & Substrate System.Account storage key
+const B2_IV = [0x6a09e667f3bcc908n, 0xbb67ae8584caa73bn, 0x3c6ef372fe94f82bn, 0xa54ff53a5f1d36f1n,
+               0x510e527fade682d1n, 0x9b05688c2b3e6c1fn, 0x1f83d9abfb41bd6bn, 0x5be0cd19137e2179n];
+const B2_SIGMA = [
+  [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15], [14,10,4,8,9,15,13,6,1,12,0,2,11,7,5,3],
+  [11,8,12,0,5,2,15,13,10,14,3,6,7,1,9,4], [7,9,3,1,13,12,11,14,2,6,5,10,4,0,15,8],
+  [9,0,5,7,2,4,10,15,14,1,11,12,6,8,3,13], [2,12,6,10,0,11,8,3,4,13,7,5,15,14,1,9],
+  [12,5,1,15,14,13,4,10,0,7,6,3,9,2,8,11], [13,11,7,14,12,1,3,9,5,0,15,4,8,6,2,10],
+  [6,15,14,9,11,3,0,8,12,2,13,7,1,4,10,5], [10,2,8,4,7,6,1,5,15,11,9,14,3,12,13,0]];
+const M64 = (1n << 64n) - 1n;
+const rotr64 = (x, n) => ((x >> n) | (x << (64n - n))) & M64;
+
+function blake2b(input, outlen = 64) {
+  const h = B2_IV.slice();
+  h[0] ^= 0x01010000n ^ BigInt(outlen);
+  const blocks = Math.max(1, Math.ceil(input.length / 128));
+  for (let b = 0; b < blocks; b++) {
+    const chunk = new Uint8Array(128);
+    chunk.set(input.subarray(b * 128, b * 128 + 128));
+    const m = [];
+    for (let i = 0; i < 16; i++) {
+      let w = 0n;
+      for (let j = 7; j >= 0; j--) w = (w << 8n) | BigInt(chunk[i * 8 + j]);
+      m.push(w);
+    }
+    const v = h.concat(B2_IV);
+    const t = BigInt(Math.min(input.length, (b + 1) * 128));
+    v[12] ^= t & M64; v[13] ^= t >> 64n;
+    if (b === blocks - 1) v[14] ^= M64;
+    const G = (a, bb, c, d, x, y) => {
+      v[a] = (v[a] + v[bb] + x) & M64; v[d] = rotr64(v[d] ^ v[a], 32n);
+      v[c] = (v[c] + v[d]) & M64;      v[bb] = rotr64(v[bb] ^ v[c], 24n);
+      v[a] = (v[a] + v[bb] + y) & M64; v[d] = rotr64(v[d] ^ v[a], 16n);
+      v[c] = (v[c] + v[d]) & M64;      v[bb] = rotr64(v[bb] ^ v[c], 63n);
+    };
+    for (let r = 0; r < 12; r++) {
+      const s = B2_SIGMA[r % 10];
+      G(0,4,8,12,  m[s[0]],  m[s[1]]);  G(1,5,9,13,  m[s[2]],  m[s[3]]);
+      G(2,6,10,14, m[s[4]],  m[s[5]]);  G(3,7,11,15, m[s[6]],  m[s[7]]);
+      G(0,5,10,15, m[s[8]],  m[s[9]]);  G(1,6,11,12, m[s[10]], m[s[11]]);
+      G(2,7,8,13,  m[s[12]], m[s[13]]); G(3,4,9,14,  m[s[14]], m[s[15]]);
+    }
+    for (let i = 0; i < 8; i++) h[i] ^= v[i] ^ v[i + 8];
+  }
+  const out = new Uint8Array(64);
+  for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) out[i * 8 + j] = Number((h[i] >> BigInt(8 * j)) & 255n);
+  return out.slice(0, outlen);
+}
+
+function didFromPublic(pubRaw) {
+  const mc = new Uint8Array(34);
+  mc[0] = 0xed; mc[1] = 0x01;
+  mc.set(pubRaw, 2);
+  return 'did:key:z' + b58encode(mc);
+}
+
+function pubFromDid(did) {
+  const mc = b58decode(did.replace('did:key:z', ''));
+  if (mc.length !== 34 || mc[0] !== 0xed || mc[1] !== 0x01) throw new Error('Invalid Ed25519 DID');
+  return mc.slice(2);
+}
+
+function ss58(pub, prefix = 42) {
+  const body = new Uint8Array([prefix, ...pub]);
+  const sum = blake2b(new Uint8Array([...enc.encode('SS58PRE'), ...body]), 64);
+  return b58encode(new Uint8Array([...body, sum[0], sum[1]]));
+}
+
+// ============================================================================
+// IDENTITY STATE (IN-MEMORY ONLY)
+// ============================================================================
+let ID = null;
+let CLAIM = null;
+let cmdOs = /Win/i.test(navigator.platform || navigator.userAgent) ? 'ps' : 'sh';
+let nonceFloor = 0n;
+
+function nextNonce() {
+  let n = BigInt(Date.now()) * 1000000n;
+  if (n <= nonceFloor) n = nonceFloor + 1n;
+  nonceFloor = n;
+  return n.toString();
+}
+
+function setBanner(el, html, type = 'info') {
+  const styles = {
+    ok: 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-200',
+    err: 'bg-red-500/15 border border-red-500/30 text-red-200',
+    warn: 'bg-amber-500/15 border border-amber-500/30 text-amber-200',
+    info: 'bg-surface2 border border-border text-slate-300',
+  };
+  el.className = `rounded-xl p-3.5 text-xs sm:text-sm ${styles[type] || styles.info}`;
+  el.innerHTML = html;
+  el.classList.remove('hidden');
+}
+
+function copyValue(elementId, btn) {
+  const text = $(elementId).textContent;
+  const done = () => {
+    const old = btn.textContent;
+    btn.textContent = 'Copied!';
+    setTimeout(() => (btn.textContent = old), 1300);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else {
+    fallbackCopy(text, done);
+  }
+}
+
+function fallbackCopy(text, cb) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); } catch {}
+  document.body.removeChild(ta);
+  cb();
+}
+
+function downloadJson(obj, filename) {
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+async function deriveKek(pass, salt) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: 250000, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+  );
+}
+
+async function createIdentity(pass) {
+  const kp = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+  const pub = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
+  const jwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
+  const did = didFromPublic(pub);
+  return { key: kp.privateKey, did, addr: ss58(pub, 42), jwk, pass, backedUp: false };
+}
+
+async function exportBackup(idObj) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const kek = await deriveKek(idObj.pass, salt);
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, kek, enc.encode(JSON.stringify(idObj.jwk)));
+  return {
+    format: 'technocore-did-backup-v1',
+    alg: 'PBKDF2-SHA256-250000/AES-256-GCM',
+    did: idObj.did,
+    salt: b64url(salt),
+    iv: b64url(iv),
+    data: b64url(ct),
+    created: new Date().toISOString(),
+  };
+}
+
+async function importBackup(obj, pass) {
+  if (!obj || obj.format !== 'technocore-did-backup-v1') throw new Error('format');
+  const kek = await deriveKek(pass, b64urlDec(obj.salt));
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64urlDec(obj.iv) }, kek, b64urlDec(obj.data));
+  const jwk = JSON.parse(new TextDecoder().decode(pt));
+  const key = await crypto.subtle.importKey('jwk', jwk, { name: 'Ed25519' }, true, ['sign']);
+  const pk = await crypto.subtle.importKey('jwk', { kty: jwk.kty, crv: jwk.crv, x: jwk.x, ext: true }, { name: 'Ed25519' }, true, ['verify']);
+  const pub = new Uint8Array(await crypto.subtle.exportKey('raw', pk));
+  const did = didFromPublic(pub);
+  return { key, did, addr: ss58(pub, 42), jwk, pass, backedUp: true };
+}
+
+// Polkadot JSON Keystore v3 (compatible with FLOP Pilot, Talisman, SubWallet, Polkadot.js, FLOP CLI)
+const PKCS8_HEADER = [48, 83, 2, 1, 1, 48, 5, 6, 3, 43, 101, 112, 4, 34, 4, 32];
+const PKCS8_DIVIDER = [161, 35, 3, 33, 0];
+
+async function buildWalletJson(idObj) {
+  if (typeof nacl === 'undefined' || typeof scrypt === 'undefined') {
+    throw new Error('Crypto libraries failed to load. Check your internet connection and refresh.');
+  }
+  const seed = b64urlDec(idObj.jwk.d);
+  const pub = b64urlDec(idObj.jwk.x);
+  const pkcs8 = new Uint8Array([...PKCS8_HEADER, ...seed, ...pub, ...PKCS8_DIVIDER, ...pub]);
+  const N = 32768, p = 1, r = 8;
+  const salt = crypto.getRandomValues(new Uint8Array(32));
+  const derived = await scrypt.scrypt(enc.encode(idObj.pass), salt, N, r, p, 64);
+  const nonce = crypto.getRandomValues(new Uint8Array(24));
+  const box = nacl.secretbox(pkcs8, nonce, new Uint8Array(derived).slice(0, 32));
+  const params = new Uint8Array(12);
+  const dv = new DataView(params.buffer);
+  dv.setUint32(0, N, true); dv.setUint32(4, p, true); dv.setUint32(8, r, true);
+  pkcs8.fill(0);
+  return {
+    encoded: b64std(new Uint8Array([...salt, ...params, ...nonce, ...box])),
+    encoding: { content: ['pkcs8', 'ed25519'], type: ['scrypt', 'xsalsa20-poly1305'], version: '3' },
+    address: idObj.addr,
+    meta: { genesisHash: '', name: 'FLOP Pilot ' + idObj.addr.slice(0, 8), whenCreated: Date.now() },
+  };
+}
+
+// ============================================================================
+// UI INTERACTIONS
+// ============================================================================
+function unlockSections() {
+  const hasId = !!ID;
+  $('step1-locked').classList.toggle('hidden', hasId);
+  $('step1-unlocked').classList.toggle('hidden', !hasId);
+  $('btn-logout').classList.toggle('hidden', !hasId);
+
+  $('step2').classList.toggle('opacity-45', !hasId);
+  $('step2').classList.toggle('pointer-events-none', !hasId);
+
+  const canFaucet = hasId && ID.backedUp;
+  $('step3').classList.toggle('opacity-45', !canFaucet);
+  $('step3').classList.toggle('pointer-events-none', !canFaucet);
+
+  if (hasId) {
+    $('did-out').textContent = ID.did;
+    $('addr-out').textContent = ID.addr;
+    $('flopscan-link').href = 'https://testnet.flopscan.io/account/' + encodeURIComponent(ID.addr);
+  }
+}
+
+$('btn-create').onclick = async () => {
+  const p1 = $('pp1').value, p2 = $('pp2').value;
+  if (p1.length < 12) return setBanner($('step1-msg'), 'Passphrase must be at least 12 characters.', 'err');
+  if (p1 !== p2) return setBanner($('step1-msg'), 'Passphrases do not match.', 'err');
+  if (!crypto?.subtle?.generateKey) return setBanner($('step1-msg'), 'Your browser does not support Web Crypto Ed25519. Use Chrome/Edge 137+, Firefox 130+, or Safari 17+.', 'err');
+  try {
+    ID = await createIdentity(p1);
+    $('step1-msg').classList.add('hidden');
+    setBanner($('step2-msg'), 'Identity created! Download your backup and wallet file to unlock Step 3.', 'info');
+    unlockSections();
+  } catch (err) {
+    setBanner($('step1-msg'), 'Could not generate Ed25519 key in this browser. Update your browser and retry.', 'err');
+  }
+};
+
+$('btn-pick').onclick = () => $('file-backup').click();
+$('file-backup').onchange = async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const p1 = $('pp1').value;
+  if (!p1) {
+    e.target.value = '';
+    return setBanner($('step1-msg'), 'Type your passphrase in the first box before loading the backup file.', 'err');
+  }
+  let obj = null;
+  try { obj = JSON.parse(await f.text()); } catch {}
+  if (!obj || obj.format !== 'technocore-did-backup-v1') {
+    e.target.value = '';
+    const msg = obj && obj.encoded && obj.address
+      ? 'That is a wallet keystore file, not a DID Studio backup. Select technocore-identity-*.json instead.'
+      : 'This file is not a valid encrypted backup.';
+    return setBanner($('step1-msg'), msg, 'err');
+  }
+  try {
+    ID = await importBackup(obj, p1);
+    $('step1-msg').classList.add('hidden');
+    setBanner($('step2-msg'), 'Backup loaded! You can download your FLOP wallet file below.', 'ok');
+    unlockSections();
+  } catch {
+    setBanner($('step1-msg'), 'Wrong passphrase for this backup file.', 'err');
+  }
+  e.target.value = '';
+};
+
+$('btn-logout').onclick = () => {
+  ID = null; CLAIM = null;
+  $('pp1').value = ''; $('pp2').value = '';
+  $('step2-msg').classList.add('hidden');
+  $('net-status-box').classList.add('hidden');
+  $('faucet-status-box').classList.add('hidden');
+  $('claim-box').classList.add('hidden');
+  unlockSections();
+};
+
+$('btn-dl-backup').onclick = async () => {
+  if (!ID) return;
+  const obj = await exportBackup(ID);
+  downloadJson(obj, 'technocore-identity-' + ID.did.slice(9, 21) + '.json');
+  ID.backedUp = true;
+  setBanner($('step2-msg'), 'Encrypted backup downloaded! Now download your Wallet File for FLOP Pilot.', 'ok');
+  unlockSections();
+};
+
+$('btn-dl-wallet').onclick = async () => {
+  if (!ID) return;
+  const btn = $('btn-dl-wallet');
+  btn.disabled = true;
+  setBanner($('step2-msg'), 'Encrypting Polkadot v3 wallet file (takes a few seconds)…', 'info');
+  try {
+    const ks = await buildWalletJson(ID);
+    const filename = 'flop-wallet-' + ID.did.slice(9, 21) + '.json';
+    downloadJson(ks, filename);
+    ID.backedUp = true;
+    setBanner($('step2-msg'), `Wallet downloaded as <strong>${escHtml(filename)}</strong>. Use this file in FLOP Pilot (Step 4).`, 'ok');
+    unlockSections();
+  } catch (err) {
+    setBanner($('step2-msg'), escHtml(err.message || 'Could not generate wallet file.'), 'err');
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+// ============================================================================
+// TESTNET BALANCE CHECK (READ-ONLY WEBSOCKET RPC)
+// ============================================================================
+function accountKey(pub) {
+  return '0x' + SYS_ACCOUNT_PREFIX + toHex(blake2b(pub, 16)) + toHex(pub);
+}
+function parseFreeBalance(raw) {
+  const b = fromHex(raw);
+  if (b.length < 32) return 0n;
+  let v = 0n;
+  for (let i = 31; i >= 16; i--) v = (v << 8n) | BigInt(b[i]);
+  return v;
+}
+function formatFlop(v, dec = 18) {
+  const D = 10n ** BigInt(dec);
+  const whole = v / D;
+  const frac = (v % D).toString().padStart(dec, '0').slice(0, 4).replace(/0+$/, '');
+  return whole.toLocaleString('en-US') + (frac ? '.' + frac : '');
+}
+
+function rpcSession(url, timeoutMs = 12000) {
+  return new Promise((resolve, reject) => {
+    let ws, timer, id = 0, done = false;
+    const pending = new Map();
+    const fail = (e) => {
+      if (done) return; done = true; clearTimeout(timer);
+      try { ws.close(); } catch {}
+      pending.forEach((p) => p.reject(e)); pending.clear(); reject(e);
+    };
+    try { ws = new WebSocket(url); } catch (e) { return reject(e); }
+    timer = setTimeout(() => fail(new Error('timeout')), timeoutMs);
+    ws.onerror = () => fail(new Error('ws'));
+    ws.onclose = () => fail(new Error('closed'));
+    ws.onmessage = (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch { return; }
+      const p = pending.get(m.id); if (!p) return;
+      pending.delete(m.id);
+      if (m.error) p.reject(new Error(m.error.message || 'rpc')); else p.resolve(m.result);
+    };
+    ws.onopen = () => resolve({
+      call: (method, params = []) => new Promise((res, rej) => {
+        const i = ++id; pending.set(i, { resolve: res, reject: rej });
+        ws.send(JSON.stringify({ jsonrpc: '2.0', id: i, method, params }));
+      }),
+      close: () => { done = true; clearTimeout(timer); try { ws.close(); } catch {} },
+    });
+  });
+}
+
+$('btn-check-net').onclick = async () => {
+  if (!ID) return;
+  const box = $('net-status-box');
+  setBanner(box, 'Connecting to FLOP Testnet RPC…', 'info');
+  let s = null;
+  try {
+    s = await rpcSession(RPC_URL);
+    const genesis = String(await s.call('chain_getBlockHash', [0])).toLowerCase();
+    if (genesis !== TESTNET_GENESIS) {
+      setBanner(box, 'Warning: Connected RPC genesis does not match official FLOP Testnet.', 'err');
+      return;
+    }
+    const fin = await s.call('chain_getFinalizedHead');
+    const head = await s.call('chain_getHeader', [fin]);
+    const raw = await s.call('state_getStorage', [accountKey(pubFromDid(ID.did)), fin]);
+    const blockNum = parseInt(head && head.number, 16) || 0;
+    const free = raw ? parseFreeBalance(raw) : 0n;
+    setBanner(box,
+      `<strong>Connected to Official FLOP Testnet</strong> · Finalized block <strong>#${blockNum.toLocaleString('en-US')}</strong><br>` +
+      `Available Balance: <strong class="font-mono text-base">${formatFlop(free)} FLOP</strong>`,
+      'ok'
+    );
+  } catch {
+    setBanner(box, 'Could not reach testnet RPC from this browser. Check your address on <a href="https://testnet.flopscan.io" target="_blank" rel="noopener" class="text-emerald-400 hover:text-emerald-300 underline decoration-emerald-500/50 font-semibold">FLOPScan</a>.', 'warn');
+  } finally {
+    if (s) s.close();
+  }
+};
+
+// ============================================================================
+// FAUCET STATUS & SIGNED CLAIM COMMAND
+// ============================================================================
+$('btn-faucet-status').onclick = async () => {
+  const box = $('faucet-status-box');
+  setBanner(box, 'Reading faucet status…', 'info');
+  try {
+    const opt = { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' };
+    const chain = await (await fetch(FAUCET_BASE + '/chain', opt)).json();
+    if (!chain || chain.network !== 'testnet' || String(chain.genesisHash).toLowerCase() !== TESTNET_GENESIS) {
+      return setBanner(box, 'Faucet genesis does not match official testnet.', 'err');
+    }
+    const limits = await (await fetch(FAUCET_BASE + '/limits', opt)).json();
+    const status = String(limits?.faucet?.status || 'unknown');
+    setBanner(box, status === 'open'
+      ? '<strong>Faucet is OPEN</strong> and accepting signed testnet agent claims.'
+      : `Faucet status is currently <strong>${escHtml(status)}</strong>.`, status === 'open' ? 'ok' : 'warn');
+  } catch {
+    setBanner(box, `Could not fetch faucet status directly. Open <a href="${FAUCET_BASE}/limits" target="_blank" rel="noopener" class="text-emerald-400 hover:text-emerald-300 underline decoration-emerald-500/50 font-semibold">${FAUCET_BASE}/limits</a> to check.`, 'warn');
+  }
+};
+
+function renderClaimCmd() {
+  if (!CLAIM) return;
+  $('claim-box').classList.remove('hidden');
+  const cmd = cmdOs === 'ps'
+    ? `try { Invoke-RestMethod -Method Post -Uri '${FAUCET_CLAIM_URL}' -ContentType 'application/json' -Body '${CLAIM.body}' | ConvertTo-Json } catch { $_.ErrorDetails.Message }`
+    : `curl -sS -X POST '${FAUCET_CLAIM_URL}' -H 'Content-Type: application/json' -d '${CLAIM.body}'; echo`;
+  $('claim-cmd').textContent = cmd;
+  $('tab-sh').className = cmdOs === 'sh'
+    ? 'px-3 py-1.5 rounded-lg bg-primary/20 border border-primary/40 text-blue-300 text-xs font-semibold'
+    : 'px-3 py-1.5 rounded-lg bg-surface2 border border-border text-slate-400 text-xs font-semibold';
+  $('tab-ps').className = cmdOs === 'ps'
+    ? 'px-3 py-1.5 rounded-lg bg-primary/20 border border-primary/40 text-blue-300 text-xs font-semibold'
+    : 'px-3 py-1.5 rounded-lg bg-surface2 border border-border text-slate-400 text-xs font-semibold';
+}
+
+async function generateClaim() {
+  if (!ID || !ID.backedUp) return;
+  const nonce = nextNonce();
+  const payload = `flop-faucet-agent/v1|${TESTNET_GENESIS}|${ID.addr}|${nonce}`;
+  const sigBytes = await crypto.subtle.sign({ name: 'Ed25519' }, ID.key, enc.encode(payload));
+  const sig = '0x' + toHex(new Uint8Array(sigBytes));
+  CLAIM = { nonce, body: JSON.stringify({ address: ID.addr, nonce, signature: sig }) };
+  renderClaimCmd();
+}
+
+$('btn-build-claim').onclick = () => (CLAIM ? renderClaimCmd() : generateClaim());
+$('btn-new-claim').onclick = generateClaim;
+$('tab-sh').onclick = () => { cmdOs = 'sh'; renderClaimCmd(); };
+$('tab-ps').onclick = () => { cmdOs = 'ps'; renderClaimCmd(); };
+$('btn-copy-claim').onclick = () => copyValue('claim-cmd', $('btn-copy-claim'));
+</script>
+</body>
+</html>

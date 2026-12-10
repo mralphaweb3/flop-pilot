@@ -1,0 +1,2155 @@
+#!/usr/bin/env node
+/**
+ * FLOP Pilot (v1.0.0) — Local Web Dashboard & Automated Agent for FLOP Testnet.
+ * Built by @MrAlpha_web3 (https://x.com/MrAlpha_web3)
+ *
+ * Based on Kriptolia FLOP Agent (MIT License, Copyright (c) 2026 KriptoliaTR).
+ * Combines the official @flop-labs/sdk (0.16.0 / runtime 1014049) inference engine,
+ * built-in Ed25519 DID & Polkadot v3 keystore creation/loading, and a clean local
+ * browser dashboard bound strictly to 127.0.0.1.
+ *
+ * Security:
+ * - Binds ONLY to 127.0.0.1 with a per-session CSRF token.
+ * - Your private key & passphrase stay strictly in local RAM and never leave your PC.
+ * - Every compute channel is atomically journaled before submission (~/.flop-pilot).
+ *
+ * Requirements: Node.js >= 20
+ * Quick Start:
+ *   npm init -y && npm pkg set type=module
+ *   npm install @flop-labs/sdk@0.16.0 @polkadot/api@^17.0.2 @polkadot/keyring@^14.0.3 @polkadot/util@^14.0.3 @polkadot/util-crypto@^14.0.3
+ *   node flop-pilot.mjs
+ */
+
+import http from "node:http";
+import { readFileSync, writeFileSync, mkdirSync, renameSync, existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { spawn } from "node:child_process";
+import { Keyring } from "@polkadot/keyring";
+import { cryptoWaitReady, decodeAddress } from "@polkadot/util-crypto";
+import { hexToU8a, u8aToHex } from "@polkadot/util";
+import * as sdk from "@flop-labs/sdk";
+
+// ============================================================================
+// 1. CONSTANTS & DEFAULT BUNDLED MINERS
+// ============================================================================
+
+const VERSION = "1.0.0";
+const UNIT = 10n ** 18n;
+const TESTNET_GENESIS = "0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800";
+const RPC_DEFAULT = process.env.FLOP_RPC || "wss://testnet.flop.network";
+const FLOPSCAN = "https://testnet.flopscan.io";
+const GATEWAY = "https://gateway.testnet.flop.network";
+const GITHUB_ISSUES = [1884, 1338];
+const SS58_RE = /^5[1-9A-HJ-NP-Za-km-z]{47}$/;
+const B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+const SESSION_SECONDS = 1200;
+const BLOCK_SECONDS = 1.16;
+const FEE_RESERVE = 30000000000000000n; // 0.03 FLOP
+const YOUNG_MS = 10 * 60e3;
+const STALL_BLOCKS = 300n;
+const FLOPSCAN_CACHE_MS = 30 * 60e3;
+const MINIMUM_MEMORY_MS = 24 * 3600e3;
+const FAUCET_ATTEMPTS = 4;
+const CLAIM_SPACING_SECONDS = 60;
+const MAX_RETRY_MINUTES = 180;
+const RATE_LIMIT_PAUSE_SECONDS = 300;
+const MAX_RATE_LIMIT_PAUSE_SECONDS = 900;
+const CHAIN_CACHE_MS = 30 * 60e3;
+const MAX_FINALITY_LAG = 30n;
+const FEE_SAMPLE_BYTES = 400;
+const PENDING_STATUSES = ["prepared", "failed", "settling"];
+const RECOVERY_CALLS = ["timeout", "expireForceOpen", "finalize"];
+const CAP_REASONS = ["agent_daily_cap", "daily_cap", "agent_spend_missing"];
+const DEFAULT_PRICE = { flopPerGn: 20000000000n, gnPerToken: 30n };
+const UA = `flop-pilot/${VERSION}`;
+
+const PROMPTS = [
+  "Write one short motivating sentence for today.",
+  "What is a blockchain? Explain in two sentences.",
+  "What is an AI agent? Explain briefly.",
+  "Give three short tips for focused work.",
+  "Explain the difference between a GPU and a CPU in one sentence.",
+];
+
+const BUNDLED_MINERS = [
+  { address: "5FNcP6DJeVoxipbzDsv77sHPQQnB93JcRK4yWnA4857pnJhU", endpoint: "https://miner08.95-216-35-23.sslip.io" },
+  { address: "5CLZPDADxCbkvpVnYRb4yCQ5KX7VbzCeqnGZyHwruzB4YTjF", endpoint: "https://miner02.95-216-35-23.sslip.io" },
+  { address: "5FkEZn3AVi7GMmD9qXqofzhWcjKHhbm2HBqHL3mZBKAbyu5M", endpoint: "https://edge-15.f.tensormesh.app" },
+  { address: "5Gn8Qn3BtPfBBjhzB4cCc1VqiRbjSi1Tt2Kc7bFaJKsWeEBe", endpoint: "https://miner.oblikhan.dev" },
+  { address: "5FESa59HRwSJvsJ9EHH1wNkkhpWcEHt8Nn13tSbp6u8UyKVm", endpoint: "https://flop-5090.tailda37cc.ts.net" },
+  { address: "5C7nvF6TaV6gppn4h3qWrhSUH6HitQotZvNVU7dX3e4FoPHk", endpoint: "https://pc1-flop.a8journey.com" },
+  { address: "5CcjwftVMgWxdJV8Bfv5jPpVcuXyLFUgvAxibPnpDDxVjUbx", endpoint: "https://pc2-flop.a8journey.com" },
+  { address: "5GHMyjJepG8u31p5GfMTV4sTLtixSFuoRCuPF9XNzeyVtQ1m", endpoint: "https://m16.138-201-203-184.sslip.io" },
+  { address: "5GdiJAZLRpB4Ps3N8XsXCALwLgyrsSb5beV9xuZQsKevZmA3", endpoint: "https://m2.138-201-203-184.sslip.io" },
+  { address: "5DnQ7rKgG5GBEVcsMArsRWet2e87fWpk6SqjxFzkCKFKqzr7", endpoint: "https://m4.138-201-203-184.sslip.io" },
+  { address: "5DA5TttecqBwGuC5Pg3A8q4t75WUpBWG3YA8SxcZnPG2phGQ", endpoint: "https://m5.138-201-203-184.sslip.io" },
+  { address: "5GRfksJMFfh6SmpWVY42BczDgbp1aFP2FifcyhMy5W4SVZLb", endpoint: "https://m6.138-201-203-184.sslip.io" },
+  { address: "5FhWcieMmxQTPShrMwvirtjgDzYL8KSYg9bfimcgZG17RPkp", endpoint: "https://m7.138-201-203-184.sslip.io" },
+  { address: "5E4oVh671nX3nNrETJgFE7ducwJGrMwtApjwCxxpVxFmYz4e", endpoint: "https://m8.138-201-203-184.sslip.io" },
+  { address: "5HEcct9aVtd6yY5WXH5QGYhaziKJJxFqTYe74d8Hg9ngUJih", endpoint: "https://m9.138-201-203-184.sslip.io" },
+  { address: "5CXoZ2p3igZqQgTnTV4WGZ6raVqqEkoD8W94AfuRpeLPjMmY", endpoint: "https://m11.138-201-203-184.sslip.io" },
+  { address: "5EXEoYuofvyav88PC1GY9oSWk3jpyQSSze3zvsQznz5Xc9No", endpoint: "https://m12.138-201-203-184.sslip.io" },
+  { address: "5FHGhPxN2nKtEK4JWSq51wapY8gCpk8Gu6VthHXSEtnvdfLv", endpoint: "https://m13.138-201-203-184.sslip.io" },
+  { address: "5FEQkKrDWbr6hXbYDgotTC8UafT1h2ahb3EjK1tNgnLox4ki", endpoint: "https://m14.138-201-203-184.sslip.io" },
+  { address: "5Cm99adrc7guxVoT6YnC7LxUmmVgPamRsw9nVifRA9NUwDmd", endpoint: "https://m14.floptest.xyz" },
+  { address: "5D4tnhPP2VNVQE8Buq8T2Vox8wUTdDG44MAz2A1BFqKtfsgG", endpoint: "https://flop-miner-02.44165165.xyz" },
+  { address: "5CSj4fym3Qa6eejsW7DaWNP7xQzjvRkifrvdV7YyYJLMszMD", endpoint: "https://flop-miner-03.44165165.xyz" },
+];
+
+// ============================================================================
+// 2. PURE HELPERS (MATH, FORMATTING, DID, SCORING, RECOVERY)
+// ============================================================================
+
+const stateDir = () => process.env.FLOP_PILOT_HOME || join(homedir(), ".flop-pilot");
+const hostOf = (url) => String(url).replace(/^https:\/\//, "");
+const isoNow = () => new Date().toISOString();
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const maxBig = (...xs) => xs.reduce((a, b) => (b > a ? b : a));
+const minBig = (...xs) => xs.reduce((a, b) => (b < a ? b : a));
+
+function parseFlop(text, label = "amount") {
+  let s = String(text ?? "").trim();
+  if (/^\d+,\d+$/.test(s)) s = s.replace(",", ".");
+  const m = /^(\d+)(?:\.(\d{1,18}))?$/.exec(s);
+  if (!m) throw new Error(`${label}: expected a number like 0.9, got "${s}"`);
+  const whole = BigInt(m[1]) * UNIT;
+  const frac = m[2] === undefined ? 0n : BigInt(m[2].padEnd(18, "0"));
+  return whole + frac;
+}
+
+function formatFlop(base, decimals = 4) {
+  const v = BigInt(base);
+  const sign = v < 0n ? "-" : "";
+  const abs = v < 0n ? -v : v;
+  const whole = abs / UNIT;
+  const frac = (abs % UNIT).toString().padStart(18, "0").slice(0, decimals);
+  return `${sign}${whole}.${frac}`;
+}
+
+function b58encode(bytes) {
+  let zeros = 0;
+  while (zeros < bytes.length && bytes[zeros] === 0) zeros++;
+  let n = 0n;
+  for (const b of bytes) n = n * 256n + BigInt(b);
+  let s = "";
+  while (n > 0n) {
+    s = B58_ALPHABET[Number(n % 58n)] + s;
+    n /= 58n;
+  }
+  return "1".repeat(zeros) + s;
+}
+
+function didFromPublicKey(pubKey) {
+  if (!pubKey || pubKey.length !== 32) return null;
+  const multicodec = new Uint8Array(34);
+  multicodec[0] = 0xed;
+  multicodec[1] = 0x01;
+  multicodec.set(pubKey, 2);
+  return "did:key:z" + b58encode(multicodec);
+}
+
+function multiplierText(raw) {
+  if (typeof raw !== "bigint" || raw < 0n) return "?";
+  return `${Number((raw + 5n * 10n ** 16n) / 10n ** 17n) / 10}x`;
+}
+
+function extractMinerPairs(text) {
+  const found = new Map();
+  const add = (address, endpoint) => {
+    const url = endpoint.replace(/[).,;'"`\]]+$/, "").replace(/\/+$/, "").toLowerCase();
+    if (!SS58_RE.test(address)) return;
+    if (/github|flop\.network|flop\.finance|flopscan|githubusercontent|x\.com|twitter/.test(url)) return;
+    if (!/^https:\/\/[a-z0-9.-]+(:\d+)?$/.test(url)) return;
+    if (!found.has(address)) found.set(address, url);
+  };
+  const a = /(5[1-9A-HJ-NP-Za-km-z]{47})[^\n]{0,240}?(https:\/\/[A-Za-z0-9.-]+(?::\d+)?)/g;
+  const b = /(https:\/\/[A-Za-z0-9.-]+(?::\d+)?)[^\n]{0,240}?(5[1-9A-HJ-NP-Za-km-z]{47})/g;
+  let m;
+  while ((m = a.exec(text)) !== null) add(m[1], m[2]);
+  while ((m = b.exec(text)) !== null) add(m[2], m[1]);
+  return [...found].map(([address, endpoint]) => ({ address, endpoint }));
+}
+
+function summarizeFlopscan(record, nowMs) {
+  const work = record?.work ?? {};
+  const sessions = Array.isArray(work.recentSessions) ? work.recentSessions : [];
+  const within2h = (s) => nowMs - Number(s.updatedAt) < 2 * 3600e3;
+  const paid = sessions.filter((s) => s.paymentStatus === "PAID" && within2h(s));
+  const paidEscrows = paid.map((s) => BigInt(s.escrow));
+  const minPaid = paidEscrows.length > 0 ? minBig(...paidEscrows) : null;
+  const refunded = sessions.filter(
+    (s) => s.paymentStatus === "REFUNDED" && within2h(s) && (minPaid === null || BigInt(s.escrow) >= minPaid)
+  );
+  const lastPaid = paid.length > 0 ? Math.max(...paid.map((s) => Number(s.updatedAt))) : null;
+  const stuck = sessions.filter((s) => s.status === "open" && nowMs - Number(s.openedAt) > 30 * 60e3).length;
+  return {
+    active: record?.isActive === true,
+    blacklisted: record?.blacklisted === true,
+    lease: record?.calibration?.leaseState ?? null,
+    availability: record?.availability ?? null,
+    settled: Number(work.settled ?? 0),
+    inFlight: Number(work.inFlight ?? 0),
+    paid2h: paid.length,
+    refunded2h: refunded.length,
+    lastPaidMin: lastPaid === null ? null : Math.max(0, Math.round((nowMs - lastPaid) / 60000)),
+    minPaidEscrow: minPaid,
+    stuck30m: stuck,
+    cached: false,
+  };
+}
+
+function flopscanGate(f, { allowUnproven = false } = {}) {
+  if (f === null) return allowUnproven ? null : "no_flopscan";
+  if (f.active === false) return "inactive";
+  if (f.blacklisted) return "blacklisted";
+  if (f.lease !== "active") return "no_calibration";
+  if (f.availability === "unavailable") return "unavailable";
+  if (f.refunded2h > 0 && f.refunded2h >= f.paid2h) return `mostly_refunded:${f.paid2h}/${f.refunded2h}`;
+  if (f.paid2h === 0 && !allowUnproven) return "no_recent_paid";
+  return null;
+}
+
+function exclusionReason(c, options = {}) {
+  if (c.proof?.ok !== true) return c.proof?.reason ?? "no_proof";
+  if (c.capacity && c.capacity.fits === false) return c.capacity.reason ?? "no_capacity";
+  const gate = flopscanGate(c.flopscan, options);
+  if (gate !== null) return gate;
+  if (c.escrow === null) return c.escrowReason ?? "escrow";
+  return null;
+}
+
+function parseMinimumEscrow(text) {
+  const s = String(text ?? "");
+  const total = /\((\d+(?:\.\d{1,18})?) FLOP for 1 turn/.exec(s);
+  const perTurn = /escrow of at least (\d+(?:\.\d{1,18})?) FLOP/.exec(s);
+  const m = total ?? perTurn;
+  return m === null ? null : parseFlop(m[1]);
+}
+
+function scoreMiner(c) {
+  const f = c.flopscan;
+  let s = 0;
+  if (f === null) s -= 10;
+  else {
+    s += 4 * Math.min(f.paid2h, 5);
+    if (f.lastPaidMin !== null && f.lastPaidMin <= 15) s += 10;
+    else if (f.lastPaidMin !== null && f.lastPaidMin <= 60) s += 5;
+    const done = f.paid2h + (f.refunded2h ?? 0);
+    if (done > 0) s -= Math.round((30 * (f.refunded2h ?? 0)) / done);
+    s -= 2 * f.inFlight;
+    s -= 5 * f.stuck30m;
+    if (f.cached) s -= 5;
+  }
+  if (c.capacity && c.capacity.cap > 0n) s += Number((c.capacity.free * 10n) / c.capacity.cap);
+  return s;
+}
+
+function rankCandidates(candidates, options = {}) {
+  const ok = [];
+  const skipped = [];
+  for (const c of candidates) {
+    const reason = exclusionReason(c, options);
+    if (reason === null) ok.push({ ...c, score: scoreMiner(c) });
+    else skipped.push({ ...c, reason });
+  }
+  const inFlight = (c) => (c.flopscan === null ? 1e9 : c.flopscan.inFlight);
+  ok.sort((x, y) => y.score - x.score || inFlight(x) - inFlight(y));
+  return { ok, skipped };
+}
+
+function sizeEscrow({ perSession, floor, worstTurn, maxPerSession, remaining, available, minEscrow = 0n }) {
+  const need = maxBig(perSession, (floor * 102n) / 100n, worstTurn * 2n, minEscrow);
+  if (need > maxPerSession) return { escrow: null, need, reason: "escrow_above_cap" };
+  if (need > remaining) return { escrow: null, need, reason: "over_budget" };
+  if (need > available) return { escrow: null, need, reason: "low_balance" };
+  return { escrow: need, need };
+}
+
+function recoveryAction({ state, block, end, ackDeadline = null, challengeEnd = null, young = false }) {
+  if (state === null) return young ? { action: "wait", until: null } : { action: "done" };
+  if (state === "Closed") return { action: "done" };
+  if (state === "Open") return block > end ? { action: "timeout" } : { action: "wait", until: end + 1n };
+  if (state === "PendingAck") {
+    if (ackDeadline === null) return block > end ? { action: "expireForceOpen" } : { action: "wait", until: end + 1n };
+    return block > ackDeadline ? { action: "expireForceOpen" } : { action: "wait", until: ackDeadline + 1n };
+  }
+  if (state === "Settling") {
+    if (challengeEnd === null) return { action: "unknown" };
+    return block >= challengeEnd ? { action: "finalize" } : { action: "wait", until: challengeEnd };
+  }
+  return { action: "unknown" };
+}
+
+function promptFor(model, prompt) {
+  return /qwen3/i.test(model) && !prompt.includes("/no_think") ? `${prompt} /no_think` : prompt;
+}
+
+function cleanReply(text) {
+  let s = String(text ?? "").replace(/<think>[\s\S]*?<\/think>/g, " ");
+  const open = s.indexOf("<think>");
+  if (open !== -1) s = s.slice(0, open);
+  return s.replace(/\s+/g, " ").trim().replace(/^(?:\/[A-Za-z_]+\s*)+/, "").trim();
+}
+
+function nextClaimNonce(nowMs, floor = 0n) {
+  const ns = BigInt(Math.floor(nowMs)) * 1000000n;
+  return (ns > floor ? ns : floor + 1n).toString();
+}
+
+function nonceFloorFrom(text) {
+  const m = /greater than (\d{1,19})\b/i.exec(String(text ?? ""));
+  return m === null ? null : BigInt(m[1]);
+}
+
+function chainCachingFetch(inner, ttlMs = CHAIN_CACHE_MS) {
+  let hit = null;
+  return async (input, init) => {
+    const href = typeof input === "string" ? input : input instanceof URL ? input.href : String(input?.url ?? "");
+    const method = String(init?.method ?? (typeof input === "object" && input !== null && "method" in input ? input.method : "GET")).toUpperCase();
+    let key = null;
+    try {
+      const u = new URL(href);
+      if (method === "GET" && u.hostname.startsWith("faucet.") && u.pathname === "/chain") key = u.origin + u.pathname;
+    } catch { /* ignore */ }
+    if (key === null) return inner(input, init);
+    if (hit !== null && hit.key === key && Date.now() - hit.at < ttlMs) {
+      return new Response(hit.body, { status: 200, headers: { "content-type": "application/json" } });
+    }
+    const res = await inner(input, init);
+    if (res.ok) hit = { key, at: Date.now(), body: await res.clone().text() };
+    return res;
+  };
+}
+
+// ============================================================================
+// 3. RUNTIME STATE, SSE LOGGING & JOURNAL
+// ============================================================================
+
+const SESSION_TOKEN = randomBytes(24).toString("hex");
+const sseClients = new Set();
+
+const state = {
+  pair: null,
+  address: null,
+  did: null,
+  rpc: RPC_DEFAULT,
+  runningTask: null,
+  stopRequested: false,
+  logs: [],
+  lastStatus: null,
+  lastMiners: null,
+};
+
+function emitLog(message, level = "info") {
+  const entry = { ts: new Date().toLocaleTimeString("en-GB", { hour12: false }), level, message: String(message) };
+  state.logs.push(entry);
+  if (state.logs.length > 350) state.logs.shift();
+  const prefix = level === "error" ? "[ERR]" : level === "warn" ? "[WARN]" : level === "ok" ? "[OK]" : "[INFO]";
+  console.log(`${entry.ts} ${prefix} ${entry.message}`);
+  broadcast("log", entry);
+}
+
+function broadcast(event, payload) {
+  const data = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const res of sseClients) {
+    try { res.write(data); } catch { sseClients.delete(res); }
+  }
+}
+
+function broadcastState() {
+  broadcast("state", {
+    walletLoaded: !!state.pair,
+    address: state.address,
+    did: state.did,
+    runningTask: state.runningTask,
+    stopRequested: state.stopRequested,
+    status: state.lastStatus,
+  });
+}
+
+function openJournal(address) {
+  const dir = stateDir();
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, `journal-${address}.json`);
+  const data = existsSync(file)
+    ? JSON.parse(readFileSync(file, "utf8"))
+    : { version: 1, address, channels: [], faucet: null };
+  const save = () => {
+    const tmp = `${file}.tmp`;
+    writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+    renameSync(tmp, file);
+  };
+  const upsert = (entry) => {
+    const i = data.channels.findIndex((c) => c.id === entry.id);
+    if (i === -1) data.channels.push(entry);
+    else data.channels[i] = entry;
+    save();
+  };
+  return { data, save, upsert, file };
+}
+
+const pendingEntries = (journal) => journal.data.channels.filter((c) => c.channelId && PENDING_STATUSES.includes(c.status));
+
+function journalSummary(journal) {
+  const settled = journal.data.channels.filter((c) => c.status === "settled");
+  const settling = journal.data.channels.filter((c) => c.status === "settling").length;
+  const pending = pendingEntries(journal);
+  return {
+    settled: settled.length,
+    settling,
+    open: pending.length,
+    spent: formatFlop(settled.reduce((s, c) => s + BigInt(c.escrow), 0n), 4),
+    pendingList: pending.map((e) => ({
+      id: e.id,
+      channelId: e.channelId,
+      status: e.status,
+      host: hostOf(e.endpoint),
+      escrow: formatFlop(e.escrow, 4),
+      createdAt: e.createdAt,
+    })),
+    faucetPending: journal.data.faucet ? journal.data.faucet.nonce : null,
+  };
+}
+
+// ============================================================================
+// 4. NETWORK, MINERS, FAUCET & CHANNEL ENGINE
+// ============================================================================
+
+async function getJson(url, timeoutMs = 15000) {
+  const res = await fetch(url, {
+    headers: { accept: "application/json", "user-agent": UA },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
+  return res.json();
+}
+
+async function readLimited(res, limit) {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+async function connectReadOnly() {
+  return sdk.connectFlopApi(state.rpc, undefined, { expectedGenesisHash: TESTNET_GENESIS });
+}
+
+async function connectSigner(pair) {
+  return sdk.FlopClient.createWithKeypair(state.rpc, pair, { expectedGenesisHash: TESTNET_GENESIS });
+}
+
+async function freeBalance(api, address) {
+  const acc = await api.query.system.account(address);
+  const free = BigInt(acc.data.free.toString());
+  const frozen = acc.data.frozen === undefined ? 0n : BigInt(acc.data.frozen.toString());
+  return free > frozen ? free - frozen : 0n;
+}
+
+async function txFeeNow(api, address) {
+  try {
+    const info = await api.tx.system.remark(new Uint8Array(FEE_SAMPLE_BYTES)).paymentInfo(address);
+    const fee = BigInt(info.partialFee.toString());
+    return fee > 0n ? fee : null;
+  } catch {
+    return null;
+  }
+}
+
+async function discoverFromGithub() {
+  mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
+  const cacheFile = join(stateDir(), "github-miners.json");
+  if (existsSync(cacheFile)) {
+    try {
+      const cache = JSON.parse(readFileSync(cacheFile, "utf8"));
+      if (Date.now() - cache.at < 6 * 3600e3) return cache.miners;
+    } catch { /* ignore */ }
+  }
+  let text = "";
+  for (const n of GITHUB_ISSUES) {
+    const base = `https://api.github.com/repos/flop-labs/network/issues/${n}`;
+    const issue = await getJson(base);
+    text += `\n${issue.body ?? ""}`;
+    for (let page = 1; page <= 3; page++) {
+      const comments = await getJson(`${base}/comments?per_page=100&page=${page}`);
+      for (const c of comments) text += `\n${c.body ?? ""}`;
+      if (comments.length < 100) break;
+    }
+  }
+  const miners = extractMinerPairs(text);
+  writeFileSync(cacheFile, JSON.stringify({ at: Date.now(), miners }), { mode: 0o600 });
+  return miners;
+}
+
+async function loadCandidates() {
+  let discovered = [];
+  try {
+    discovered = await discoverFromGithub();
+    emitLog(`Loaded ${discovered.length} miner endpoints from GitHub.`);
+  } catch (err) {
+    emitLog(`GitHub discovery skipped (${err.message}); using bundled miner list.`, "warn");
+  }
+  const byAddress = new Map();
+  for (const m of [...BUNDLED_MINERS, ...discovered]) {
+    if (!byAddress.has(m.address)) {
+      byAddress.set(m.address, { address: m.address, endpoint: m.endpoint.replace(/\/+$/, "") });
+    }
+  }
+  return [...byAddress.values()];
+}
+
+async function loadCatalog() {
+  const byMiner = new Map();
+  try {
+    const catalog = await getJson(`${GATEWAY}/v1/models`);
+    for (const model of catalog?.data ?? []) {
+      for (const p of model?.["x-flop"]?.price_sources ?? []) {
+        try {
+          const gnPerToken = maxBig(BigInt(p.gn_per_completion_token ?? 30), BigInt(p.gn_per_prompt_token ?? 30));
+          byMiner.set(`${p.miner_address}|${model.id}`, { flopPerGn: parseFlop(p.flop_per_gn), gnPerToken });
+        } catch { /* fallback to default */ }
+      }
+    }
+  } catch { /* ignore */ }
+  return byMiner;
+}
+
+const flopscanCacheFile = () => join(stateDir(), "flopscan-cache.json");
+function loadFlopscanCache() {
+  try { return JSON.parse(readFileSync(flopscanCacheFile(), "utf8")); } catch { return {}; }
+}
+function saveFlopscanCache(cache) {
+  try {
+    mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
+    const now = Date.now();
+    for (const [k, v] of Object.entries(cache)) if (now - v.at > FLOPSCAN_CACHE_MS) delete cache[k];
+    writeFileSync(`${flopscanCacheFile()}.tmp`, JSON.stringify(cache), { mode: 0o600 });
+    renameSync(`${flopscanCacheFile()}.tmp`, flopscanCacheFile());
+  } catch { /* ignore */ }
+}
+
+function slimRecord(r) {
+  return {
+    isActive: r?.isActive, blacklisted: r?.blacklisted, availability: r?.availability,
+    calibration: { leaseState: r?.calibration?.leaseState ?? null },
+    work: {
+      settled: r?.work?.settled, inFlight: r?.work?.inFlight,
+      recentSessions: (r?.work?.recentSessions ?? []).map((x) => ({
+        paymentStatus: x.paymentStatus, status: x.status, escrow: x.escrow, openedAt: x.openedAt, updatedAt: x.updatedAt,
+      })),
+    },
+  };
+}
+
+async function fetchFlopscan(address, now, cache, breaker) {
+  if (!breaker.down) {
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const record = await getJson(`${FLOPSCAN}/api/miners/${address}`);
+        breaker.failures = 0;
+        cache[address] = { at: Date.now(), record: slimRecord(record) };
+        return summarizeFlopscan(record, now);
+      } catch (err) {
+        if (err?.status === 404) { breaker.failures = 0; return null; }
+        breaker.failures++;
+        if (breaker.failures >= 8) { breaker.down = true; break; }
+        if (attempt < 3) await sleep(1500 * attempt);
+      }
+    }
+  }
+  const hit = cache[address];
+  if (hit && Date.now() - hit.at < FLOPSCAN_CACHE_MS) return { ...summarizeFlopscan(hit.record, now), cached: true };
+  return null;
+}
+
+const minimumsFile = () => join(stateDir(), "miner-minimums.json");
+function loadMinimums() {
+  try {
+    const raw = JSON.parse(readFileSync(minimumsFile(), "utf8"));
+    const out = {};
+    for (const [address, v] of Object.entries(raw)) if (Date.now() - v.at < MINIMUM_MEMORY_MS) out[address] = BigInt(v.min);
+    return out;
+  } catch { return {}; }
+}
+function rememberMinimum(address, min) {
+  let raw = {};
+  try { raw = JSON.parse(readFileSync(minimumsFile(), "utf8")); } catch { raw = {}; }
+  raw[address] = { min: min.toString(), at: Date.now() };
+  mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
+  writeFileSync(`${minimumsFile()}.tmp`, JSON.stringify(raw, null, 2), { mode: 0o600 });
+  renameSync(`${minimumsFile()}.tmp`, minimumsFile());
+}
+
+function sameAccount(claimed, miner) {
+  try {
+    const want = u8aToHex(decodeAddress(miner));
+    const s = String(claimed ?? "").trim();
+    const got = /^(0x)?[0-9a-fA-F]{64}$/.test(s) ? `0x${s.replace(/^0x/i, "").toLowerCase()}` : u8aToHex(decodeAddress(s));
+    return got === want;
+  } catch { return false; }
+}
+
+async function probeEndpoint(endpoint, miner) {
+  let res;
+  try {
+    res = await fetch(`${endpoint}/session/info-proof`, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(20000),
+      headers: { "content-type": "application/json", "user-agent": UA },
+      body: JSON.stringify({ challenge: randomBytes(32).toString("hex") }),
+    });
+  } catch (err) {
+    return { ok: false, reason: err?.name === "TimeoutError" ? "timeout" : "unreachable" };
+  }
+  try {
+    if (res.status !== 200) {
+      await res.body?.cancel?.().catch(() => {});
+      return { ok: false, reason: `proof_http:${res.status}` };
+    }
+    const text = await readLimited(res, 16384);
+    if (text === null) return { ok: false, reason: "proof_too_large" };
+    const proof = JSON.parse(text);
+    const bare = (h) => String(h ?? "").toLowerCase().replace(/^0x/, "");
+    if (bare(proof.genesis_hash) !== bare(TESTNET_GENESIS)) return { ok: false, reason: "wrong_network" };
+    if (!sameAccount(proof.account_id, miner)) return { ok: false, reason: "endpoint_of_another_account" };
+    if (proof.ready !== true) return { ok: false, reason: "not_ready" };
+    const model = proof.model_identity?.requested_slug;
+    if (typeof model !== "string" || model === "") return { ok: false, reason: "no_model" };
+    return { ok: true, model };
+  } catch (err) {
+    return { ok: false, reason: err?.name === "TimeoutError" ? "timeout" : "bad_proof" };
+  }
+}
+
+function chainConstants(api) {
+  const cc = api.consts.computeChannel ?? {};
+  const big = (v, fallback) => (v === undefined || v === null ? fallback : BigInt(v.toString()));
+  const blockMs = big(api.consts.babe?.expectedBlockTime, 1000n);
+  const sessionBlocks = (BigInt(SESSION_SECONDS) * 1000n + blockMs - 1n) / blockMs;
+  return {
+    windowBlocks: minBig(sessionBlocks, big(cc.maxUnconsentedSessionBlocks, sessionBlocks)),
+    tariff: big(cc.unconsentedReservationTariff, 0n),
+    basePerTurn: big(cc.basePerTurn, 0n),
+  };
+}
+
+async function evaluateMiners(api, candidates, p) {
+  const now = Date.now();
+  const consts = chainConstants(api);
+  const promptTokens = BigInt(Math.ceil(p.promptChars / 2) + 16);
+  const wantModel = typeof p.model === "string" && p.model.trim() ? p.model.trim().toLowerCase() : null;
+  const gateOptions = { allowUnproven: p.allowUnproven === true };
+
+  const checked = await mapLimit(candidates, 8, async (c) => {
+    const out = { ...c, flopscan: null, proof: null, capacity: null, floor: 0n, model: null, escrow: null, escrowReason: null };
+    out.proof = await probeEndpoint(c.endpoint, c.address);
+    if (!out.proof.ok) return out;
+    out.model = out.proof.model;
+    if (wantModel && out.model.toLowerCase() !== wantModel) {
+      out.proof = { ok: false, reason: `other_model:${out.model}` };
+      return out;
+    }
+    try { out.capacity = (await sdk.computeChannel.readMinerCapacity(api, c.address)) ?? null; } catch { out.capacity = null; }
+    out.floor = (out.capacity?.rate ?? 0n) * consts.windowBlocks * consts.tariff;
+    return out;
+  });
+
+  const servable = checked.filter((c) => c.proof?.ok === true && (c.capacity === null || c.capacity.fits !== false));
+  const cache = loadFlopscanCache();
+  const breaker = { failures: 0, down: false };
+  await mapLimit(servable, 3, async (c) => {
+    c.flopscan = await fetchFlopscan(c.address, now, cache, breaker);
+  });
+  saveFlopscanCache(cache);
+
+  const minimums = loadMinimums();
+  for (const c of servable) {
+    if (flopscanGate(c.flopscan, gateOptions) !== null) continue;
+    const price = p.catalog.get(`${c.address}|${c.model}`) ?? DEFAULT_PRICE;
+    const worstTurn = consts.basePerTurn + (promptTokens + BigInt(p.maxTokens)) * price.gnPerToken * price.flopPerGn;
+    const minEscrow = minimums[c.address] ?? c.flopscan?.minPaidEscrow ?? 0n;
+    const sized = sizeEscrow({
+      perSession: p.perSession, floor: c.floor, worstTurn, maxPerSession: p.maxPerSession,
+      remaining: p.remaining, available: p.available, minEscrow,
+    });
+    c.escrow = sized.escrow;
+    if (sized.escrow === null) c.escrowReason = `${sized.reason}:${formatFlop(sized.need, 4)}`;
+  }
+  return { ...rankCandidates(checked, gateOptions), flopscanDown: breaker.down };
+}
+
+function cheapestAboveCap(ranking) {
+  let best = null;
+  for (const c of ranking.skipped) {
+    if (!c.reason.startsWith("escrow_above_cap:")) continue;
+    const need = parseFlop(c.reason.split(":")[1]);
+    if (best === null || need < best.need) best = { host: hostOf(c.endpoint), need };
+  }
+  return best;
+}
+
+// ---------- Channel Inspect, Recovery & Finality ----------
+
+async function inspectChannel(api, channelId, { deadlines = true } = {}) {
+  const head = await api.rpc.chain.getFinalizedHead();
+  const [at, header] = await Promise.all([api.at(head), api.rpc.chain.getHeader(head)]);
+  const block = BigInt(header.number.toString());
+  const raw = await at.query.computeChannel.channels(channelId);
+  if (raw.isNone) return { block, state: null, end: 0n, ackDeadline: null, challengeEnd: null };
+  const ch = raw.unwrap();
+  const chState = ch.state.type;
+  const openedAt = BigInt(ch.openedAt.toString());
+  const end = openedAt + BigInt(ch.sla.maxDuration.toString());
+  let ackDeadline = null;
+  let challengeEnd = null;
+  if (chState === "Settling") challengeEnd = BigInt(ch.state.asSettling.challengeEnd.toString());
+  if (chState === "PendingAck" && deadlines) {
+    try {
+      const opened = await api.at(await api.rpc.chain.getBlockHash(openedAt));
+      for (const { event } of await opened.query.system.events()) {
+        if (event.section === "computeChannel" && event.method === "ForceOpenRequested"
+          && event.data.channelId.toHex() === channelId) {
+          ackDeadline = BigInt(event.data.ackDeadline.toString());
+        }
+      }
+    } catch { ackDeadline = null; }
+  }
+  return { block, state: chState, end, ackDeadline, challengeEnd };
+}
+
+async function submitRecovery(client, channelId, action) {
+  const cc = sdk.computeChannel;
+  const chain = new cc.ComputeChannelChainClient(new cc.FlopChainSubmitter(client.api, client.signer, true));
+  const id = hexToU8a(channelId);
+  if (action === "timeout") return chain.timeout(id);
+  if (action === "expireForceOpen") return chain.expireForceOpen(id);
+  if (action === "finalize") return chain.finalize(id);
+  throw new Error(`No recovery call for ${action}`);
+}
+
+async function channelOutcome(entry) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const record = await getJson(`${FLOPSCAN}/api/miners/${entry.miner}`);
+      const s = (record?.work?.recentSessions ?? []).find((x) => String(x.channelId).toLowerCase() === entry.channelId.toLowerCase());
+      if (!s) return null;
+      return { paid: s.paymentStatus === "PAID", minerPaid: s.minerPaid ?? null };
+    } catch { if (attempt < 3) await sleep(2000 * attempt); }
+  }
+  return null;
+}
+
+async function recoverOnce(client, journal, entry, send) {
+  const info = await inspectChannel(client.api, entry.channelId);
+  if (info.state !== null && !entry.seenOnChain) {
+    entry.seenOnChain = true;
+    journal.upsert(entry);
+  }
+  const young = !entry.seenOnChain && Date.now() - Date.parse(entry.createdAt) < YOUNG_MS;
+  const plan = recoveryAction({ ...info, young });
+  if (plan.action === "done") {
+    entry.status = entry.status === "settling" ? "settled" : "closed";
+    if (entry.paymentPending && entry.status === "closed") {
+      const outcome = await channelOutcome(entry);
+      if (outcome?.paid) {
+        entry.status = "settled";
+        if (outcome.minerPaid) entry.minerPaid = String(outcome.minerPaid);
+        emitLog(`Miner settled payment on-chain (${outcome.minerPaid ? formatFlop(outcome.minerPaid, 4) : "?"} FLOP).`, "ok");
+      }
+    }
+    entry.closedAt = isoNow();
+    delete entry.intent;
+    journal.upsert(entry);
+  } else if (send && RECOVERY_CALLS.includes(plan.action)) {
+    const r = await submitRecovery(client, entry.channelId, plan.action);
+    if (plan.action === "finalize") {
+      entry.status = "settled";
+      entry.minerPaid = r.minerPaid.toString();
+      entry.finalizeTx = String(r.txHash);
+      emitLog(`Payment finalized: ${formatFlop(r.minerPaid, 4)} FLOP to miner (tx ${entry.finalizeTx}).`, "ok");
+    } else {
+      entry.status = "refunded";
+      entry.refunded = r.refunded.toString();
+      entry.refundTx = String(r.txHash);
+      emitLog(`Refunded ${formatFlop(r.refunded, 4)} FLOP (tx ${entry.refundTx}).`, "ok");
+    }
+    entry.closedAt = isoNow();
+    delete entry.intent;
+    journal.upsert(entry);
+  }
+  return { plan, info };
+}
+
+async function waitAndRefund(client, journal, entry, maxWaitMs = 45 * 60e3) {
+  const stopAt = Date.now() + maxWaitMs;
+  let lastNote = -Infinity;
+  let errors = 0;
+  for (;;) {
+    if (state.stopRequested) {
+      emitLog("Stop requested. Channel remains safely saved in journal for later recovery.", "warn");
+      return entry.status;
+    }
+    let step = null;
+    try {
+      step = await recoverOnce(client, journal, entry, true);
+      errors = 0;
+    } catch (err) {
+      errors++;
+      emitLog(`RPC error during recovery: ${String(err?.message ?? err).slice(0, 140)}`, "warn");
+      if (errors >= 6) return entry.status;
+    }
+    if (step) {
+      if (step.plan.action === "done") {
+        if (entry.status !== "settled") emitLog("Channel closed; no funds remain locked.", "ok");
+        return entry.status;
+      }
+      if (!PENDING_STATUSES.includes(entry.status)) return entry.status;
+      if (step.plan.action !== "wait") return entry.status;
+      if (Date.now() - lastNote >= 90e3) {
+        if (step.plan.until === null) emitLog("Channel not on-chain yet; watching...");
+        else {
+          const left = Number(step.plan.until - step.info.block);
+          const mins = Math.max(1, Math.ceil((left * BLOCK_SECONDS) / 60));
+          emitLog(`Waiting to refund: block ${step.info.block} / ${step.plan.until} (~${mins} min)...`);
+        }
+        lastNote = Date.now();
+      }
+    }
+    if (Date.now() > stopAt) return entry.status;
+    await sleep(25000);
+  }
+}
+
+async function finalityLag(api) {
+  const [best, finalizedHash] = await Promise.all([api.rpc.chain.getHeader(), api.rpc.chain.getFinalizedHead()]);
+  const finalized = await api.rpc.chain.getHeader(finalizedHash);
+  return BigInt(best.number.toString()) - BigInt(finalized.number.toString());
+}
+
+async function waitForFinality(api, maxWaitMs = 10 * 60e3) {
+  const start = Date.now();
+  let lastNote = -Infinity;
+  for (;;) {
+    if (state.stopRequested) return false;
+    const lag = await finalityLag(api).catch(() => null);
+    if (lag !== null && lag <= MAX_FINALITY_LAG) return true;
+    if (Date.now() - start >= maxWaitMs) {
+      emitLog("Network finality stalled for 10 min; aborting to stay safe.", "warn");
+      return false;
+    }
+    if (Date.now() - lastNote >= 90e3) {
+      emitLog(`Waiting for chain finality (lag: ${lag ?? "?"} blocks)...`, "warn");
+      lastNote = Date.now();
+    }
+    await sleep(20000);
+  }
+}
+
+// ---------- Faucet Claim Engine ----------
+
+function keepMacAwake() {
+  if (process.platform !== "darwin") return null;
+  try {
+    const child = spawn("/usr/bin/caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" });
+    child.on("error", () => {});
+    child.unref();
+    return child;
+  } catch { return null; }
+}
+
+function faucetDetail(r) {
+  const clean = (x) => (/<!doctype html|<html/i.test(String(x)) ? "Cloudflare HTML" : x);
+  const parts = [r.reason, r.error, r.status ? `HTTP ${r.status}` : null,
+    r.retryAfterSeconds ? `retry after ${r.retryAfterSeconds}s` : null,
+    r.nextEligibleAt ? `next eligible ${r.nextEligibleAt}` : null];
+  return parts.filter(Boolean).map((x) => String(clean(x))).join(", ").slice(0, 260) || "-";
+}
+
+async function runClaimCore(pair, journal, retryMinutes = 0) {
+  let nonce = journal.data.faucet?.nonce ?? nextClaimNonce(Date.now());
+  let raised = false;
+  let attempt = 1;
+  let r;
+  const patient = retryMinutes > 0;
+  const deadline = Date.now() + retryMinutes * 60e3;
+  const caffeinate = patient ? keepMacAwake() : null;
+
+  emitLog(patient
+    ? `Requesting faucet grant (Patient Mode: retrying every 60s for up to ${retryMinutes} min)...`
+    : "Requesting faucet grant...");
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = chainCachingFetch(realFetch, CHAIN_CACHE_MS);
+  try {
+    for (;;) {
+      if (state.stopRequested) {
+        emitLog("Claim stopped by user.", "warn");
+        return false;
+      }
+      journal.data.faucet = { nonce, at: isoNow() };
+      journal.save();
+      r = await sdk.claimTestnetAgentFunds(pair.address, {
+        nonce, sign: (message) => pair.sign(message), timeout: 90000,
+      });
+      if (r.success === true) break;
+
+      const isNonceReused = r.status === 409 || r.reason === "nonce_reused" || /nonce already used/i.test(String(r.error ?? ""));
+      if (isNonceReused && !raised) {
+        raised = true;
+        nonce = nextClaimNonce(Date.now(), nonceFloorFrom(r.error) ?? BigInt(nonce));
+        emitLog("Faucet requested a higher nonce; retrying automatically...");
+        continue;
+      }
+
+      const cap = CAP_REASONS.includes(r.reason) ? r.reason : null;
+      const blocked = r.status === 403 || /HTTP 403\b/.test(String(r.error ?? ""));
+      if (cap || blocked) break;
+
+      const limited = r.status === 429 || /HTTP 429/.test(`${r.error ?? ""} ${r.reason ?? ""}`);
+      const busy = !limited && (r.reason === "faucet_busy" || /faucet busy/i.test(String(r.error ?? "")));
+      const noAnswer = !limited && !busy && r.outcome === "refused" && r.status === undefined;
+      const unclear = !limited && !busy && r.outcome === "unknown";
+
+      let waitSec;
+      if (patient) {
+        if (!(busy || limited || noAnswer || unclear)) break;
+        if (limited) {
+          waitSec = Math.max(RATE_LIMIT_PAUSE_SECONDS, Number(r.retryAfterSeconds ?? 0));
+          if (waitSec > MAX_RATE_LIMIT_PAUSE_SECONDS || Date.now() + waitSec * 1000 > deadline) break;
+          emitLog(`Faucet rate-limited (HTTP 429); pausing ${Math.ceil(waitSec / 60)} min...`, "warn");
+        } else {
+          waitSec = Math.min(300, Math.max(CLAIM_SPACING_SECONDS, Number(r.retryAfterSeconds ?? 0)));
+          if (Date.now() + waitSec * 1000 > deadline) break;
+          const leftMin = Math.max(1, Math.round((deadline - Date.now()) / 60e3));
+          emitLog(`Attempt #${attempt}: faucet busy (${faucetDetail(r)}). Retrying in ${waitSec}s (~${leftMin} min left)...`);
+        }
+      } else {
+        const again = busy || (unclear && (r.status ?? 0) >= 500);
+        if (!again || attempt >= FAUCET_ATTEMPTS) break;
+        waitSec = Math.min(120, Math.max(CLAIM_SPACING_SECONDS, Number(r.retryAfterSeconds ?? 0)));
+        emitLog(`Faucet busy; retrying in ${waitSec}s (${attempt}/${FAUCET_ATTEMPTS})...`);
+      }
+
+      for (let s = 0; s < waitSec && !state.stopRequested; s++) await sleep(1000);
+      if (busy) nonce = nextClaimNonce(Date.now(), BigInt(nonce));
+      attempt++;
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    try { caffeinate?.kill(); } catch { /* ignore */ }
+  }
+
+  if (r?.success === true) {
+    journal.data.faucet = null;
+    journal.save();
+    emitLog(`Faucet approved: +${r.amount ?? "?"} FLOP (tx ${r.txHash ?? "?"})`, "ok");
+    return true;
+  }
+
+  const cap = CAP_REASONS.includes(r?.reason) ? r.reason : null;
+  if (cap) {
+    if (cap !== "daily_cap") { journal.data.faucet = null; journal.save(); }
+    if (cap === "agent_spend_missing") {
+      emitLog("No 10 FLOP yet: complete a settled spend (>= 0.5 FLOP) to a miner first, then claim again.", "warn");
+    } else if (cap === "daily_cap") {
+      emitLog(`Faucet shared daily cap reached. Try again after ${r.nextFreeAt || "later"}.`, "warn");
+    } else {
+      emitLog(`Wallet 24h limit reached. Next eligible claim: ${r.nextEligibleAt || "in 24h"}.`, "warn");
+    }
+    return false;
+  }
+
+  if (r?.status === 403 || /HTTP 403\b/.test(String(r?.error ?? ""))) {
+    emitLog("Cloudflare blocked this connection (HTTP 403). Wait a few hours before retrying.", "error");
+    return false;
+  }
+
+  if (r?.status === 429) {
+    emitLog("Rate limited (HTTP 429). Wait 15–30 minutes and try once.", "warn");
+    return false;
+  }
+
+  if (r?.reason === "faucet_busy" || /faucet busy/i.test(String(r?.error ?? ""))) {
+    journal.data.faucet = null;
+    journal.save();
+    emitLog(`Faucet remained busy after ${attempt} attempts. Enable Patient Mode (180 min) or try later.`, "warn");
+    return false;
+  }
+
+  if (r?.outcome === "unknown") {
+    emitLog(`Faucet outcome unknown (nonce ${nonce} saved). Repeating claim later will never pay twice.`, "warn");
+    return false;
+  }
+
+  journal.data.faucet = null;
+  journal.save();
+  emitLog(`Faucet refused: ${faucetDetail(r || {})}`, "error");
+  return false;
+}
+
+// ============================================================================
+// 5. HIGH-LEVEL DASHBOARD TASKS
+// ============================================================================
+
+async function refreshWalletStatus() {
+  if (!state.pair) throw new Error("No wallet loaded.");
+  const client = await connectSigner(state.pair);
+  try {
+    const journal = openJournal(state.address);
+    const [bal, fee, lag] = await Promise.all([
+      freeBalance(client.api, state.address),
+      txFeeNow(client.api, state.address),
+      finalityLag(client.api).catch(() => null),
+    ]);
+    const summary = journalSummary(journal);
+    state.lastStatus = {
+      balance: formatFlop(bal, 4),
+      feeTx: fee ? formatFlop(fee, 4) : null,
+      feeSession: fee ? formatFlop(fee * 2n, 4) : null,
+      finalityLag: lag !== null ? Number(lag) : null,
+      ...summary,
+      updatedAt: isoNow(),
+    };
+    broadcastState();
+    return state.lastStatus;
+  } finally {
+    await client.disconnect();
+  }
+}
+
+async function taskScanMiners({ maxPerSession = "1", perSession = "0.9", model = "", allowUnproven = false }) {
+  emitLog(`Connecting to ${state.rpc} to scan miners...`);
+  const api = await connectReadOnly();
+  try {
+    const candidates = await loadCandidates();
+    emitLog(`Probing ${candidates.length} miners (signed proof, on-chain capacity & FLOPScan)...`);
+    const maxCap = parseFlop(maxPerSession, "Max per session");
+    const per = parseFlop(perSession, "Per session");
+    const ranking = await evaluateMiners(api, candidates, {
+      perSession: per,
+      maxPerSession: maxCap,
+      remaining: maxCap,
+      available: maxCap,
+      maxTokens: 128,
+      promptChars: 80,
+      model,
+      allowUnproven,
+      catalog: await loadCatalog(),
+    });
+    if (ranking.flopscanDown) emitLog("FLOPScan is currently unreachable; using cached records.", "warn");
+
+    const cheapest = cheapestAboveCap(ranking);
+    const result = {
+      ok: ranking.ok.map((c) => ({
+        host: hostOf(c.endpoint),
+        address: c.address,
+        model: c.model,
+        paid2h: c.flopscan ? c.flopscan.paid2h : 0,
+        refunded2h: c.flopscan ? c.flopscan.refunded2h : 0,
+        inFlight: c.flopscan ? c.flopscan.inFlight : 0,
+        escrow: formatFlop(c.escrow, 4),
+        score: c.score,
+      })),
+      skippedCount: ranking.skipped.length,
+      cheapestHint: cheapest ? { host: cheapest.host, need: formatFlop(cheapest.need, 4) } : null,
+      scannedAt: isoNow(),
+    };
+    state.lastMiners = result;
+    broadcast("miners", result);
+    emitLog(`Scan complete: ${result.ok.length} usable miners found (${result.skippedCount} skipped).`, result.ok.length > 0 ? "ok" : "warn");
+    if (result.ok.length === 0 && result.cheapestHint) {
+      emitLog(`Tip: Cheapest available miner (${result.cheapestHint.host}) needs Max Per Session >= ${result.cheapestHint.need} FLOP.`, "warn");
+    }
+  } finally {
+    await api.disconnect();
+  }
+}
+
+async function taskClaim({ retryMinutes = 180 }) {
+  if (!state.pair) throw new Error("Unlock a wallet first.");
+  const client = await connectSigner(state.pair);
+  try {
+    const journal = openJournal(state.address);
+    for (const entry of pendingEntries(journal)) {
+      try { await recoverOnce(client, journal, entry, true); } catch { /* leave for recover */ }
+    }
+    const before = await freeBalance(client.api, state.address);
+    const mins = Math.min(MAX_RETRY_MINUTES, Math.max(0, Number(retryMinutes) || 0));
+    const ok = await runClaimCore(state.pair, journal, mins);
+    if (ok) {
+      emitLog("Waiting for FLOP to appear in finalized balance...");
+      await sdk.waitForAvailableBalance(client.api, state.address, Number(formatFlop(before, 4)) + 0.5, 120000).catch(() => {});
+    }
+    const after = await freeBalance(client.api, state.address);
+    emitLog(`Current available balance: ${formatFlop(after, 4)} FLOP.`, "ok");
+  } finally {
+    await client.disconnect();
+  }
+  await refreshWalletStatus().catch(() => {});
+}
+
+async function taskRecover({ wait = true }) {
+  if (!state.pair) throw new Error("Unlock a wallet first.");
+  const client = await connectSigner(state.pair);
+  try {
+    const journal = openJournal(state.address);
+    const pending = pendingEntries(journal);
+    if (pending.length === 0) {
+      emitLog("No pending or stuck channels found in your journal.", "ok");
+      return;
+    }
+    emitLog(`Checking ${pending.length} pending channel(s)...`);
+    for (const entry of pending) {
+      if (state.stopRequested) break;
+      emitLog(`Channel ${entry.channelId.slice(0, 14)}… (${entry.status}) on ${hostOf(entry.endpoint)}`);
+      if (wait) {
+        await waitAndRefund(client, journal, entry);
+      } else {
+        const { plan } = await recoverOnce(client, journal, entry, true);
+        emitLog(`Action result: ${plan.action}`);
+      }
+    }
+  } finally {
+    await client.disconnect();
+  }
+  await refreshWalletStatus().catch(() => {});
+}
+
+async function runOneDirectSession(client, journal, entry, chosen, prompt, maxTokens) {
+  let stalled;
+  const stall = new Promise((_, reject) => {
+    stalled = () => reject(Object.assign(new Error("Session stalled past refund deadline"), { stalled: true }));
+  });
+  const started = Date.now();
+  let busy = false;
+  const timer = setInterval(async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      let chState = "preparing";
+      let block = "?";
+      if (entry.channelId) {
+        const info = await inspectChannel(client.api, entry.channelId, { deadlines: false });
+        chState = info.state ?? "not-on-chain";
+        block = String(info.block);
+        if (info.state !== null) entry.seenOnChain = true;
+        if ((info.state === "Open" || info.state === "PendingAck") && info.block > info.end + STALL_BLOCKS) stalled();
+      }
+      const mins = Math.max(1, Math.round((Date.now() - started) / 60000));
+      emitLog(`  … ${mins} min elapsed | channel: ${chState} (block ${block})`);
+    } catch { /* best effort */ } finally { busy = false; }
+  }, 60000);
+  timer.unref?.();
+
+  const run = sdk.runDirectSession({
+    api: client.api,
+    signer: client.signer,
+    miner: chosen.address,
+    model: chosen.model,
+    prompt: promptFor(chosen.model, prompt),
+    maxFlop: chosen.escrow,
+    maxTokens,
+    maxDurationSeconds: SESSION_SECONDS,
+    via: "force",
+    endpoint: chosen.endpoint,
+    onPrepared: async (intent) => {
+      entry.channelId = intent.channelId;
+      entry.status = "prepared";
+      entry.intent = intent;
+      journal.upsert(entry);
+    },
+  });
+  run.catch(() => {});
+  try {
+    return await Promise.race([run, stall]);
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+async function taskSpend(opts) {
+  if (!state.pair) throw new Error("Unlock a wallet first.");
+  const budget = parseFlop(opts.budget ?? "1", "Budget");
+  const perSession = parseFlop(opts.perSession ?? "0.9", "Per session");
+  const maxPerSession = parseFlop(opts.maxPerSession ?? "1", "Max per session");
+  const maxSessions = Math.max(1, Math.min(50, Number(opts.sessions) || 1));
+  const model = typeof opts.model === "string" ? opts.model.trim() : "";
+  const autoClaim = opts.autoClaim === true;
+  const ignoreFees = opts.ignoreFees === true;
+  const allowUnproven = opts.allowUnproven === true;
+
+  emitLog(`Starting farming run: budget ${formatFlop(budget, 4)} FLOP, per-session ${formatFlop(perSession, 4)}–${formatFlop(maxPerSession, 4)} FLOP, max ${maxSessions} sessions.`);
+  const client = await connectSigner(state.pair);
+  try {
+    const journal = openJournal(state.address);
+    for (const entry of pendingEntries(journal)) {
+      try { await recoverOnce(client, journal, entry, true); } catch { /* ignore */ }
+    }
+
+    let reserve = FEE_RESERVE;
+    const feesNow = async () => {
+      const fee = await txFeeNow(client.api, state.address);
+      if (fee === null) return null;
+      reserve = maxBig(FEE_RESERVE, 3n * fee);
+      return { fee, session: 2n * fee, high: 2n * fee * 4n > perSession };
+    };
+    const balanceNow = async () => {
+      const balance = await freeBalance(client.api, state.address);
+      return { balance, available: balance > reserve ? balance - reserve : 0n };
+    };
+
+    const startBalance = await freeBalance(client.api, state.address);
+    const fees = await feesNow();
+    if (fees) {
+      emitLog(`Current network fee: ~${formatFlop(fees.fee, 4)} FLOP/tx (~${formatFlop(fees.session, 4)} FLOP/session).`);
+      if (fees.high && !ignoreFees) {
+        emitLog("Network fees exceed 25% of per-session payment. Stopping to save your FLOP (enable 'Ignore high fees' to override).", "warn");
+        return;
+      }
+    }
+
+    const candidates = await loadCandidates();
+    const catalog = await loadCatalog();
+    const cooldown = new Set();
+    let spent = 0n;
+    let settled = 0;
+    let failed = 0;
+    let failStreak = 0;
+    let idleRounds = 0;
+
+    for (let n = 1; n <= maxSessions;) {
+      if (state.stopRequested) {
+        emitLog("Stop requested by user; ending farming loop.", "warn");
+        break;
+      }
+      const remaining = budget - spent;
+      if (remaining < perSession) {
+        emitLog(`Budget reached: ${formatFlop(spent, 4)} / ${formatFlop(budget, 4)} FLOP.`, "ok");
+        break;
+      }
+      if (n > 1 && !ignoreFees) {
+        const nowFee = await feesNow();
+        if (nowFee?.high) {
+          emitLog(`Network fees spiked (~${formatFlop(nowFee.session, 4)} FLOP/session). Stopping safely.`, "warn");
+          break;
+        }
+      }
+
+      let { balance, available } = await balanceNow();
+      if (available < perSession && autoClaim) {
+        emitLog("Balance low; attempting automatic faucet claim...");
+        if (await runClaimCore(state.pair, journal, 0)) {
+          await sdk.waitForAvailableBalance(client.api, state.address, Number(formatFlop(balance, 4)) + 0.5, 120000).catch(() => {});
+        }
+        ({ balance, available } = await balanceNow());
+      }
+      if (available < perSession) {
+        emitLog(`Insufficient balance (${formatFlop(balance, 4)} FLOP). Need ~${formatFlop(perSession + reserve, 4)} FLOP.`, "warn");
+        break;
+      }
+
+      if (!(await waitForFinality(client.api))) break;
+
+      const prompt = PROMPTS[(n - 1) % PROMPTS.length];
+      const pool = candidates.filter((c) => !cooldown.has(c.address));
+      emitLog(`Evaluating ${pool.length} candidate miners for session #${n}...`);
+      const ranking = await evaluateMiners(client.api, pool, {
+        perSession, maxPerSession, remaining, available, maxTokens: 128, promptChars: prompt.length + 12,
+        model, allowUnproven, catalog,
+      });
+
+      const chosen = ranking.ok[0];
+      if (!chosen) {
+        idleRounds++;
+        const cheapest = cheapestAboveCap(ranking);
+        if (idleRounds > 2) {
+          emitLog("No suitable miner found right now.", "warn");
+          if (cheapest) {
+            emitLog(`Hint: Cheapest active miner (${cheapest.host}) asks ${formatFlop(cheapest.need, 4)} FLOP. Raise Max Per Session to try it.`, "warn");
+          }
+          break;
+        }
+        emitLog("No eligible miner available; retrying in 60s...", "warn");
+        for (let s = 0; s < 60 && !state.stopRequested; s++) await sleep(1000);
+        continue;
+      }
+      idleRounds = 0;
+
+      emitLog(`[Session ${n}/${maxSessions}] ${hostOf(chosen.endpoint)} · ${chosen.model} · paying ${formatFlop(chosen.escrow, 4)} FLOP`);
+      const entry = {
+        id: `${Date.now()}-${n}`, channelId: null, miner: chosen.address, endpoint: chosen.endpoint,
+        model: chosen.model, escrow: chosen.escrow.toString(), status: "starting", createdAt: isoNow(),
+      };
+
+      try {
+        const result = await runOneDirectSession(client, journal, entry, chosen, prompt, 128);
+        entry.channelId ??= u8aToHex(result.channelId);
+        entry.seenOnChain = true;
+        entry.settleTx = result.settleTx;
+        entry.reply = cleanReply(result.reply).slice(0, 300);
+        entry.finishedAt = isoNow();
+        spent += chosen.escrow;
+        settled++;
+        failStreak = 0;
+
+        if ("minerPaid" in result.settlement) {
+          entry.status = "settled";
+          entry.minerPaid = result.settlement.minerPaid.toString();
+          delete entry.intent;
+          journal.upsert(entry);
+          emitLog(`[Session ${n}] Settled! Paid ${formatFlop(result.settlement.minerPaid, 4)} FLOP to miner.`, "ok");
+        } else {
+          entry.status = "settling";
+          entry.challengeEnd = result.settlement.challengeEnd.toString();
+          journal.upsert(entry);
+          emitLog(`[Session ${n}] Reply verified; payment finalizing at block ${entry.challengeEnd}.`, "ok");
+        }
+        if (entry.reply) emitLog(`  Reply: "${entry.reply.slice(0, 140)}"`);
+      } catch (err) {
+        if (err?.code === "FEE_MULTIPLIER_EXCEEDED") {
+          emitLog(`Network fee multiplier (${multiplierText(err.multiplierRaw)}) exceeds SDK cap (${multiplierText(err.maxMultiplierRaw)}). Nothing paid. Stopping.`, "warn");
+          break;
+        }
+        failed++;
+        failStreak++;
+        cooldown.add(chosen.address);
+        const msg = String(err?.message ?? err);
+        emitLog(`[Session ${n}] Failed: ${msg.slice(0, 220)}`, "error");
+
+        const diag = err?.stalled ? undefined : sdk.getDirectSessionDiagnostics?.(err);
+        const causes = [msg, err?.cause?.message, ...(Array.isArray(err?.cause?.errors) ? err.cause.errors.map((e) => e?.message) : [])];
+        const named = parseMinimumEscrow(causes.join(" "));
+        if (named !== null) {
+          rememberMinimum(chosen.address, named);
+          emitLog(`Learned miner minimum: ${formatFlop(named, 4)} FLOP (saved for 24h).`);
+        }
+
+        const channelId = err?.channelId instanceof Uint8Array ? u8aToHex(err.channelId) : entry.channelId;
+        if (channelId) {
+          entry.channelId = channelId;
+          entry.error = msg.slice(0, 300);
+          if (diag) entry.seenOnChain = true;
+          const refundedBySdk = diag?.recovery?.outcome === "confirmed"
+            && ["TIMED_OUT_REFUNDED", "FORCE_OPEN_EXPIRED"].includes(diag.recovery.code);
+          entry.status = refundedBySdk ? "refunded" : "failed";
+          if (refundedBySdk) delete entry.intent;
+          if (diag?.recovery?.code === "RECONCILIATION_UNKNOWN" || msg.includes("cooperative settlement outcome unknown")) {
+            entry.paymentPending = true;
+          }
+          journal.upsert(entry);
+          if (refundedBySdk) emitLog("SDK refunded channel automatically.", "ok");
+          else await waitAndRefund(client, journal, entry);
+
+          if (entry.status === "settled") {
+            failed--; settled++; failStreak = 0; spent += chosen.escrow;
+          }
+        }
+        if (failStreak >= 3) {
+          emitLog("3 consecutive session failures; stopping run to protect your funds.", "error");
+          break;
+        }
+      }
+      n++;
+      if (n <= maxSessions && !state.stopRequested) {
+        for (let s = 0; s < 8 && !state.stopRequested; s++) await sleep(1000);
+      }
+    }
+
+    const endBalance = await freeBalance(client.api, state.address);
+    emitLog(`Run summary: ${settled} settled, ${failed} failed | Spent: ${formatFlop(spent, 4)} FLOP | Balance: ${formatFlop(startBalance, 4)} -> ${formatFlop(endBalance, 4)} FLOP.`, "ok");
+  } finally {
+    await client.disconnect();
+  }
+  await refreshWalletStatus().catch(() => {});
+}
+
+// ============================================================================
+// 6. TASK RUNNER & HTTP API SERVER (127.0.0.1 ONLY)
+// ============================================================================
+
+function startTask(name, fn) {
+  if (state.runningTask) throw new Error(`Another task (${state.runningTask}) is already running.`);
+  state.runningTask = name;
+  state.stopRequested = false;
+  broadcastState();
+  (async () => {
+    try {
+      await fn();
+    } catch (err) {
+      const msg = String(err?.message ?? err);
+      if (err?.code === "RUNTIME_INCOMPATIBLE" || /Unsupported runtime spec version/i.test(msg)) {
+        emitLog("FLOP network upgraded its runtime. Please update @flop-labs/sdk and FLOP Pilot.", "error");
+      } else {
+        emitLog(`Task error (${name}): ${msg}`, "error");
+      }
+    } finally {
+      state.runningTask = null;
+      state.stopRequested = false;
+      broadcastState();
+    }
+  })();
+}
+
+function readJsonBody(req, limit = 1024 * 512) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > limit) { reject(new Error("Payload too large")); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on("end", () => {
+      try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {}); }
+      catch { reject(new Error("Invalid JSON body")); }
+    });
+    req.on("error", reject);
+  });
+}
+
+function sendJson(res, status, data) {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify(data));
+}
+
+function createServer() {
+  return http.createServer(async (req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+
+    if (req.method === "GET" && url.pathname === "/") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      res.end(DASHBOARD_HTML.replace("__PILOT_TOKEN__", SESSION_TOKEN).replace("__PILOT_VERSION__", VERSION));
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/events") {
+      if (url.searchParams.get("token") !== SESSION_TOKEN) return sendJson(res, 403, { error: "Forbidden" });
+      res.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache",
+        connection: "keep-alive",
+      });
+      sseClients.add(res);
+      res.write(`event: init\ndata: ${JSON.stringify({
+        walletLoaded: !!state.pair,
+        address: state.address,
+        did: state.did,
+        runningTask: state.runningTask,
+        status: state.lastStatus,
+        miners: state.lastMiners,
+        logs: state.logs.slice(-120),
+      })}\n\n`);
+      req.on("close", () => sseClients.delete(res));
+      return;
+    }
+
+    if (req.method === "POST") {
+      if (req.headers["x-pilot-token"] !== SESSION_TOKEN) return sendJson(res, 403, { error: "Invalid session token" });
+      let body;
+      try { body = await readJsonBody(req); }
+      catch (err) { return sendJson(res, 400, { error: err.message }); }
+
+      try {
+        if (url.pathname === "/api/wallet/create") {
+          const pass = String(body.password ?? "");
+          if (pass.length < 12) return sendJson(res, 400, { error: "Passphrase must be at least 12 characters." });
+          const seed = randomBytes(32);
+          const keyring = new Keyring({ type: "ed25519", ss58Format: 42 });
+          const pair = keyring.addFromSeed(seed);
+          const keystore = pair.toJson(pass);
+          keystore.meta = { ...keystore.meta, name: `FLOP Pilot ${pair.address.slice(0, 8)}` };
+          state.pair = pair;
+          state.address = pair.address;
+          state.did = didFromPublicKey(pair.publicKey);
+          state.lastStatus = null;
+          emitLog(`Created new Ed25519 identity: ${state.address}`, "ok");
+          broadcastState();
+          refreshWalletStatus().catch(() => {});
+          return sendJson(res, 200, {
+            address: state.address,
+            did: state.did,
+            filename: `flop-wallet-${state.address.slice(0, 10)}.json`,
+            keystore,
+          });
+        }
+
+        if (url.pathname === "/api/wallet/load") {
+          const pass = String(body.password ?? "");
+          const ks = body.keystore;
+          if (!ks || typeof ks !== "object" || !ks.encoded || !ks.encoding) {
+            return sendJson(res, 400, { error: "Invalid wallet file. Upload a flop-wallet-*.json (Polkadot JSON v3) file." });
+          }
+          const keyring = new Keyring({ ss58Format: 42 });
+          const pair = keyring.addFromJson(ks);
+          try { pair.unlock(pass); }
+          catch { return sendJson(res, 400, { error: "Wrong passphrase or corrupted keystore file." }); }
+          state.pair = pair;
+          state.address = pair.address;
+          state.did = pair.type === "ed25519" ? didFromPublicKey(pair.publicKey) : null;
+          state.lastStatus = null;
+          emitLog(`Wallet unlocked locally: ${state.address}`, "ok");
+          broadcastState();
+          refreshWalletStatus().catch((e) => emitLog(`Status fetch warning: ${e.message}`, "warn"));
+          return sendJson(res, 200, { address: state.address, did: state.did });
+        }
+
+        if (url.pathname === "/api/wallet/logout") {
+          if (state.runningTask) return sendJson(res, 409, { error: "Stop the running task before signing out." });
+          state.pair = null;
+          state.address = null;
+          state.did = null;
+          state.lastStatus = null;
+          emitLog("Wallet cleared from memory.");
+          broadcastState();
+          return sendJson(res, 200, { ok: true });
+        }
+
+        if (url.pathname === "/api/status") {
+          const st = await refreshWalletStatus();
+          return sendJson(res, 200, st);
+        }
+
+        if (url.pathname === "/api/miners") {
+          startTask("miners", () => taskScanMiners(body));
+          return sendJson(res, 202, { ok: true });
+        }
+
+        if (url.pathname === "/api/claim") {
+          startTask("claim", () => taskClaim(body));
+          return sendJson(res, 202, { ok: true });
+        }
+
+        if (url.pathname === "/api/spend") {
+          startTask("spend", () => taskSpend(body));
+          return sendJson(res, 202, { ok: true });
+        }
+
+        if (url.pathname === "/api/recover") {
+          startTask("recover", () => taskRecover(body));
+          return sendJson(res, 202, { ok: true });
+        }
+
+        if (url.pathname === "/api/stop") {
+          if (!state.runningTask) return sendJson(res, 200, { ok: true });
+          state.stopRequested = true;
+          emitLog(`Stop signal sent to "${state.runningTask}" task...`, "warn");
+          broadcastState();
+          return sendJson(res, 200, { ok: true });
+        }
+
+        return sendJson(res, 404, { error: "Not found" });
+      } catch (err) {
+        return sendJson(res, 500, { error: err?.message || String(err) });
+      }
+    }
+
+    sendJson(res, 404, { error: "Not found" });
+  });
+}
+
+// ============================================================================
+// 7. EMBEDDED MODERN WEB DASHBOARD
+// ============================================================================
+
+const DASHBOARD_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FLOP Pilot — Built by MrAlpha_web3</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --surface: #131823;
+    --surface-2: #1a2130;
+    --border: #263044;
+    --text: #edf2f7;
+    --muted: #8b9bb4;
+    --primary: #4f7cff;
+    --green: #22c55e;
+    --green-bg: rgba(34, 197, 94, 0.12);
+    --amber: #f59e0b;
+    --amber-bg: rgba(245, 158, 11, 0.12);
+    --red: #ef4444;
+    --red-bg: rgba(239, 68, 68, 0.12);
+    --radius: 12px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14.5px; line-height: 1.5; }
+  .container { max-width: 1120px; margin: 0 auto; padding: 24px 20px 60px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding-bottom: 20px; border-bottom: 1px solid var(--border); margin-bottom: 24px; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 40px; height: 40px; border-radius: 10px;
+    background: #000; border: 1px solid rgba(16, 184, 220, 0.45);
+    display: grid; place-items: center; overflow: hidden; flex-shrink: 0;
+  }
+  .brand h1 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
+  .brand p { margin: 0; font-size: 12.5px; color: var(--muted); }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
+  .pill.ok { background: var(--green-bg); color: var(--green); border-color: rgba(34,197,94,.3); }
+  .pill.busy { background: var(--amber-bg); color: var(--amber); border-color: rgba(245,158,11,.3); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 22px; }
+  .stat { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
+  .stat-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  .stat-val { font-size: 24px; font-weight: 700; margin-top: 4px; font-family: var(--mono); }
+  .stat-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+  .card.full { grid-column: 1 / -1; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .card h2 { margin: 0; font-size: 16.5px; font-weight: 700; }
+  .desc { margin: 0; font-size: 13px; color: var(--muted); }
+  .tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+  .tab { background: transparent; border: 1px solid transparent; color: var(--muted); padding: 6px 12px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px; }
+  .tab.active { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; font-weight: 600; }
+  input[type="text"], input[type="password"], input[type="number"] { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font-family: var(--mono); font-size: 13px; }
+  input:focus { outline: 2px solid var(--primary); border-color: var(--primary); }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 520px) { .row { grid-template-columns: 1fr; } }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 9px 15px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-weight: 600; font-size: 13.5px; cursor: pointer; transition: .15s ease; }
+  .btn:hover:not(:disabled) { filter: brightness(1.12); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .btn.green { background: var(--green); border-color: var(--green); color: #052e16; }
+  .btn.danger { background: var(--red-bg); border-color: rgba(239,68,68,.4); color: #fca5a5; }
+  .btn.sm { padding: 5px 10px; font-size: 12px; }
+  .btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .preset-bar { display: flex; flex-wrap: wrap; gap: 6px; }
+  .preset { background: var(--bg); border: 1px solid var(--border); color: var(--muted); padding: 5px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; }
+  .preset:hover { border-color: var(--primary); color: var(--text); }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); cursor: pointer; }
+  .check input { width: 15px; height: 15px; accent-color: var(--primary); }
+  .banner { padding: 10px 12px; border-radius: 8px; font-size: 13px; background: var(--surface-2); border-left: 3px solid var(--primary); }
+  .banner.ok { background: var(--green-bg); border-color: var(--green); color: #bbf7d0; }
+  .banner.warn { background: var(--amber-bg); border-color: var(--amber); color: #fde68a; }
+  .banner.err { background: var(--red-bg); border-color: var(--red); color: #fecaca; }
+  .mono-box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-family: var(--mono); font-size: 12.5px; word-break: break-all; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .console { background: #07090d; border: 1px solid var(--border); border-radius: 10px; padding: 12px; height: 290px; overflow-y: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; }
+  .log-line { display: flex; gap: 10px; }
+  .log-ts { color: #54637a; user-select: none; flex-shrink: 0; }
+  .log-ok { color: #4ade80; }
+  .log-warn { color: #fbbf24; }
+  .log-error { color: #f87171; }
+  .log-info { color: #cbd5e1; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; }
+  td.mono { font-family: var(--mono); }
+  .hidden { display: none !important; }
+  .dropzone {
+    border: 1.5px dashed var(--border); border-radius: 10px; padding: 14px;
+    text-align: center; cursor: pointer; background: var(--bg); color: var(--muted); font-size: 13px;
+  }
+  .dropzone:hover { border-color: var(--primary); color: var(--text); }
+  footer {
+    margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--border);
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; font-size: 12px; color: var(--muted);
+  }
+  footer a { color: var(--text); text-decoration: none; font-weight: 600; }
+  footer a:hover { color: var(--primary); text-decoration: underline; }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div class="brand">
+      <div class="logo">
+        <svg width="32" height="32" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="FLOP Logo">
+          <rect width="100" height="100" fill="#000000"/>
+          <polygon points="30,10 70,10 90,30 90,70 70,90 30,90 10,70 10,30" fill="#10B8DC"/>
+          <line x1="30" y1="10" x2="30" y2="90" stroke="#000000" stroke-width="2.6"/>
+          <line x1="50" y1="10" x2="50" y2="90" stroke="#000000" stroke-width="2.6"/>
+          <line x1="70" y1="10" x2="70" y2="90" stroke="#000000" stroke-width="2.6"/>
+          <line x1="10" y1="30" x2="90" y2="30" stroke="#000000" stroke-width="2.6"/>
+          <line x1="10" y1="50" x2="90" y2="50" stroke="#000000" stroke-width="2.6"/>
+          <line x1="10" y1="70" x2="90" y2="70" stroke="#000000" stroke-width="2.6"/>
+          <rect x="37" y="37" width="26" height="26" rx="5" fill="#000000"/>
+          <line x1="41" y1="59" x2="17" y2="83" stroke="#000000" stroke-width="5.5" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div>
+        <h1>FLOP Pilot <span style="font-size:12px;color:var(--muted);font-weight:500">v__PILOT_VERSION__</span></h1>
+        <p>Local-only FLOP Testnet Agent Dashboard · 127.0.0.1 · Built by <a href="https://x.com/MrAlpha_web3" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:none;font-weight:600">@MrAlpha_web3</a></p>
+      </div>
+    </div>
+    <div class="btns">
+      <span id="status-pill" class="pill"><span class="dot"></span><span id="status-text">Idle</span></span>
+      <button id="btn-stop" class="btn danger sm hidden">Stop Task</button>
+    </div>
+  </header>
+
+  <div class="stats-grid">
+    <div class="stat">
+      <div class="stat-label">Available Balance</div>
+      <div class="stat-val" id="st-balance">—</div>
+      <div class="stat-sub">FLOP Testnet (spendable)</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Network Fee</div>
+      <div class="stat-val" id="st-fee">—</div>
+      <div class="stat-sub" id="st-fee-sub">Estimated per session</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Completed Sessions</div>
+      <div class="stat-val" id="st-settled">0</div>
+      <div class="stat-sub" id="st-spent">Total spent: 0.0000 FLOP</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Pending Channels</div>
+      <div class="stat-val" id="st-pending">0</div>
+      <div class="stat-sub">Auto-journaled for safe recovery</div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card full" id="wallet-card">
+      <div class="card-head">
+        <h2>1. Wallet & Identity</h2>
+        <div class="btns">
+          <button id="btn-refresh" class="btn sm hidden">Refresh Status</button>
+          <button id="btn-logout" class="btn danger sm hidden">Sign Out</button>
+        </div>
+      </div>
+
+      <div id="wallet-unlocked" class="hidden">
+        <div class="row">
+          <div>
+            <label>FLOP Address (SS58)</label>
+            <div class="mono-box"><span id="w-addr"></span><button class="btn sm" onclick="copyText('w-addr', this)">Copy</button></div>
+          </div>
+          <div id="w-did-wrap">
+            <label>Technocore DID (did:key)</label>
+            <div class="mono-box"><span id="w-did"></span><button class="btn sm" onclick="copyText('w-did', this)">Copy</button></div>
+          </div>
+        </div>
+        <div id="w-new-backup" class="banner ok hidden" style="margin-top:12px"></div>
+      </div>
+
+      <div id="wallet-locked">
+        <div class="tabs">
+          <button class="tab active" id="tab-load" onclick="switchWalletTab('load')">Load Existing Wallet</button>
+          <button class="tab" id="tab-create" onclick="switchWalletTab('create')">Create New Wallet / DID</button>
+        </div>
+
+        <div id="pane-load" style="margin-top:12px">
+          <p class="desc" style="margin-bottom:10px">Upload your <code>flop-wallet-*.json</code> from DID Studio, Talisman, SubWallet, or Polkadot.js.</p>
+          <div class="dropzone" id="dropzone" onclick="document.getElementById('file-input').click()">
+            <span id="file-label">Click to select <strong>flop-wallet-*.json</strong> (or drag & drop here)</span>
+            <input type="file" id="file-input" accept=".json,application/json" class="hidden">
+          </div>
+          <div class="row" style="margin-top:12px; align-items:end">
+            <div>
+              <label for="load-pass">Wallet Passphrase</label>
+              <input type="password" id="load-pass" placeholder="Enter your DID / wallet password">
+            </div>
+            <div>
+              <button id="btn-load-wallet" class="btn primary" style="width:100%">Unlock Wallet</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="pane-create" class="hidden" style="margin-top:12px">
+          <p class="desc" style="margin-bottom:10px">Generates a brand-new Ed25519 key locally and downloads an encrypted <code>flop-wallet-*.json</code> keystore. Keep this file and passphrase safe — there is no recovery.</p>
+          <div class="row">
+            <div>
+              <label for="new-pass1">Passphrase (12+ characters)</label>
+              <input type="password" id="new-pass1" placeholder="At least 12 characters">
+            </div>
+            <div>
+              <label for="new-pass2">Repeat Passphrase</label>
+              <input type="password" id="new-pass2" placeholder="Repeat passphrase">
+            </div>
+          </div>
+          <div style="margin-top:12px">
+            <button id="btn-create-wallet" class="btn green">Create Identity & Download Wallet JSON</button>
+          </div>
+        </div>
+        <div id="wallet-msg" class="banner err hidden" style="margin-top:10px"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>2. Claim Free Testnet FLOP</h2>
+      </div>
+      <p class="desc">First claim gives <strong>1 FLOP</strong>. Every 24 hours after a settled spend (&ge; 0.5 FLOP) to a miner, you can claim <strong>10 FLOP</strong>.</p>
+      <div class="row">
+        <div>
+          <label for="claim-retry">Retry Duration (minutes, 0–180)</label>
+          <input type="number" id="claim-retry" value="180" min="0" max="180">
+        </div>
+        <div style="display:flex;align-items:end">
+          <button id="btn-claim" class="btn primary" style="width:100%" disabled>Claim from Faucet</button>
+        </div>
+      </div>
+      <div class="banner">
+        <strong>Patient Mode:</strong> When set to <code>180</code>, FLOP Pilot retries once per minute if the faucet queue is busy and stops automatically once FLOP arrives.
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>3. Farm Inference (Spend)</h2>
+      </div>
+      <p class="desc">Automatically picks the healthiest, least-busy active miner and settles verified inference payments that count toward the testnet airdrop.</p>
+      <div class="preset-bar">
+        <button class="preset" onclick="applyPreset(1, 0.9, 1, 1)">Day 1 (1 FLOP)</button>
+        <button class="preset" onclick="applyPreset(9, 0.9, 1.5, 9)">Daily Routine (9 FLOP)</button>
+        <button class="preset" onclick="applyPreset(9, 0.9, 3, 3)">High-Cap Miners (up to 3 FLOP)</button>
+      </div>
+      <div class="row">
+        <div>
+          <label for="sp-budget">Total Budget (FLOP)</label>
+          <input type="text" id="sp-budget" value="1">
+        </div>
+        <div>
+          <label for="sp-sessions">Max Sessions</label>
+          <input type="number" id="sp-sessions" value="1" min="1" max="50">
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label for="sp-per">Min Per Session (FLOP)</label>
+          <input type="text" id="sp-per" value="0.9">
+        </div>
+        <div>
+          <label for="sp-max">Max Per Session Cap (FLOP)</label>
+          <input type="text" id="sp-max" value="1">
+        </div>
+      </div>
+      <div style="display:flex;gap:16px;flex-wrap:wrap">
+        <label class="check"><input type="checkbox" id="sp-autoclaim"> Auto-claim if balance runs low</label>
+        <label class="check"><input type="checkbox" id="sp-ignorefees"> Ignore high fee warning</label>
+      </div>
+      <button id="btn-spend" class="btn green" disabled>Start Farming</button>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>4. Active Miners Scanner</h2>
+        <button id="btn-miners" class="btn sm">Scan Miners (Free)</button>
+      </div>
+      <p class="desc">Checks live endpoints, on-chain capacity, and FLOPScan history without spending anything.</p>
+      <div id="miners-hint" class="banner warn hidden"></div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Miner</th><th>Model</th><th>Paid 2h</th><th>Escrow</th><th>Score</th></tr></thead>
+          <tbody id="miners-body">
+            <tr><td colspan="5" style="color:var(--muted);text-align:center">Click "Scan Miners" to inspect active testnet miners.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>5. Stuck Channel Recovery</h2>
+        <button id="btn-recover" class="btn sm" disabled>Recover & Wait</button>
+      </div>
+      <p class="desc">Every channel is journaled before opening. If a miner stalls or your connection drops, click Recover to automatically refund or finalize it.</p>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Channel</th><th>Miner</th><th>Status</th><th>Escrow</th></tr></thead>
+          <tbody id="pending-body">
+            <tr><td colspan="4" style="color:var(--muted);text-align:center">No pending channels.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card full">
+      <div class="card-head">
+        <h2>Live Activity Log</h2>
+        <div class="btns">
+          <button class="btn sm" onclick="clearLogs()">Clear</button>
+        </div>
+      </div>
+      <div class="console" id="console"></div>
+    </div>
+  </div>
+
+  <footer>
+    <span>Built by <a href="https://x.com/MrAlpha_web3" target="_blank" rel="noopener">@MrAlpha_web3</a> · Keys stay 100% on your machine · Not affiliated with FLOP Labs.</span>
+    <a href="https://flop.finance/official/" target="_blank" rel="noopener" style="color:var(--primary)">Official FLOP Links</a>
+  </footer>
+</div>
+
+<script>
+const TOKEN = "__PILOT_TOKEN__";
+let selectedKeystore = null;
+let walletLoaded = false;
+let runningTask = null;
+
+const $ = (id) => document.getElementById(id);
+const escHtml = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+
+function switchWalletTab(tab) {
+  $("tab-load").classList.toggle("active", tab === "load");
+  $("tab-create").classList.toggle("active", tab === "create");
+  $("pane-load").classList.toggle("hidden", tab !== "load");
+  $("pane-create").classList.toggle("hidden", tab !== "create");
+  $("wallet-msg").classList.add("hidden");
+}
+
+function showWalletError(msg) {
+  const el = $("wallet-msg");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+}
+
+function applyPreset(budget, per, max, sessions) {
+  $("sp-budget").value = String(budget);
+  $("sp-per").value = String(per);
+  $("sp-max").value = String(max);
+  $("sp-sessions").value = String(sessions);
+}
+
+async function copyText(id, btn) {
+  const text = $(id).textContent;
+  await navigator.clipboard.writeText(text);
+  const old = btn.textContent;
+  btn.textContent = "Copied!";
+  setTimeout(() => (btn.textContent = old), 1200);
+}
+
+async function api(path, body = {}) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-pilot-token": TOKEN },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Request failed");
+  return data;
+}
+
+function appendLog(entry) {
+  const box = $("console");
+  const div = document.createElement("div");
+  div.className = "log-line";
+  div.innerHTML = '<span class="log-ts"></span><span class="log-' + entry.level + '"></span>';
+  div.children[0].textContent = entry.ts;
+  div.children[1].textContent = entry.message;
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+}
+
+function clearLogs() { $("console").innerHTML = ""; }
+
+function renderState(s) {
+  walletLoaded = !!s.walletLoaded;
+  runningTask = s.runningTask;
+
+  $("wallet-locked").classList.toggle("hidden", walletLoaded);
+  $("wallet-unlocked").classList.toggle("hidden", !walletLoaded);
+  $("btn-refresh").classList.toggle("hidden", !walletLoaded);
+  $("btn-logout").classList.toggle("hidden", !walletLoaded);
+
+  if (walletLoaded) {
+    $("w-addr").textContent = s.address || "";
+    $("w-did-wrap").classList.toggle("hidden", !s.did);
+    if (s.did) $("w-did").textContent = s.did;
+  }
+
+  const busy = !!runningTask;
+  const pill = $("status-pill");
+  pill.className = "pill " + (busy ? "busy" : walletLoaded ? "ok" : "");
+  $("status-text").textContent = busy ? ("Running: " + runningTask) : walletLoaded ? "Ready" : "No Wallet";
+  $("btn-stop").classList.toggle("hidden", !busy);
+
+  $("btn-claim").disabled = !walletLoaded || busy;
+  $("btn-spend").disabled = !walletLoaded || busy;
+  $("btn-recover").disabled = !walletLoaded || busy;
+  $("btn-miners").disabled = busy;
+  $("btn-logout").disabled = busy;
+
+  if (s.status) {
+    $("st-balance").textContent = s.status.balance + " FLOP";
+    $("st-fee").textContent = s.status.feeSession ? ("~" + s.status.feeSession) : "—";
+    $("st-fee-sub").textContent = s.status.feeTx ? ("~" + s.status.feeTx + " FLOP / tx") : "Estimated per session";
+    $("st-settled").textContent = String(s.status.settled);
+    $("st-spent").textContent = "Total spent: " + s.status.spent + " FLOP";
+    $("st-pending").textContent = String(s.status.open);
+
+    const tbody = $("pending-body");
+    if (!s.status.pendingList || s.status.pendingList.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="4" style="color:var(--muted);text-align:center">No pending channels.</td></tr>';
+    } else {
+      tbody.innerHTML = s.status.pendingList.map((c) =>
+        '<tr><td class="mono">' + escHtml(c.channelId.slice(0, 12)) + '…</td><td>' + escHtml(c.host) + '</td><td>' + escHtml(c.status) + '</td><td class="mono">' + escHtml(c.escrow) + '</td></tr>'
+      ).join("");
+    }
+  } else if (!walletLoaded) {
+    $("st-balance").textContent = "—";
+    $("st-fee").textContent = "—";
+    $("st-settled").textContent = "0";
+    $("st-spent").textContent = "Total spent: 0.0000 FLOP";
+    $("st-pending").textContent = "0";
+  }
+}
+
+function renderMiners(m) {
+  if (!m) return;
+  const hint = $("miners-hint");
+  if (m.ok.length === 0 && m.cheapestHint) {
+    hint.textContent = "No miners under your cap. Cheapest active miner (" + m.cheapestHint.host + ") needs Max Per Session >= " + m.cheapestHint.need + " FLOP.";
+    hint.classList.remove("hidden");
+  } else {
+    hint.classList.add("hidden");
+  }
+  const tbody = $("miners-body");
+  if (m.ok.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="5" style="color:var(--muted);text-align:center">No eligible miners found under current cap.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = m.ok.slice(0, 10).map((c) =>
+    '<tr><td class="mono">' + escHtml(c.host) + '</td><td>' + escHtml(c.model) + '</td><td class="mono">' + escHtml(c.paid2h) + '</td><td class="mono">' + escHtml(c.escrow) + '</td><td class="mono">' + escHtml(c.score) + '</td></tr>'
+  ).join("");
+}
+
+function handleFile(file) {
+  if (!file) return;
+  file.text().then((txt) => {
+    selectedKeystore = JSON.parse(txt);
+    $("file-label").innerHTML = "Selected: <strong>" + escHtml(file.name) + "</strong>";
+    $("wallet-msg").classList.add("hidden");
+  }).catch(() => showWalletError("Could not parse JSON file."));
+}
+$("file-input").onchange = (e) => handleFile(e.target.files[0]);
+$("dropzone").ondragover = (e) => { e.preventDefault(); };
+$("dropzone").ondrop = (e) => { e.preventDefault(); handleFile(e.dataTransfer.files[0]); };
+
+$("btn-load-wallet").onclick = async () => {
+  $("wallet-msg").classList.add("hidden");
+  if (!selectedKeystore) return showWalletError("Please select your flop-wallet-*.json file first.");
+  const password = $("load-pass").value;
+  if (!password) return showWalletError("Please enter your wallet passphrase.");
+  try {
+    await api("/api/wallet/load", { keystore: selectedKeystore, password });
+    $("load-pass").value = "";
+    $("w-new-backup").classList.add("hidden");
+  } catch (err) { showWalletError(err.message); }
+};
+
+$("btn-create-wallet").onclick = async () => {
+  $("wallet-msg").classList.add("hidden");
+  const p1 = $("new-pass1").value, p2 = $("new-pass2").value;
+  if (p1.length < 12) return showWalletError("Passphrase must be at least 12 characters.");
+  if (p1 !== p2) return showWalletError("Passphrases do not match.");
+  try {
+    const res = await api("/api/wallet/create", { password: p1 });
+    $("new-pass1").value = ""; $("new-pass2").value = "";
+    const blob = new Blob([JSON.stringify(res.keystore, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = res.filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    const bk = $("w-new-backup");
+    bk.textContent = "Wallet created and downloaded as " + res.filename + ". Save this file and your passphrase safely!";
+    bk.classList.remove("hidden");
+  } catch (err) { showWalletError(err.message); }
+};
+
+$("btn-logout").onclick = () => api("/api/wallet/logout").catch((e) => appendLog({ ts: "NOW", level: "error", message: e.message }));
+$("btn-refresh").onclick = () => api("/api/status").catch((e) => appendLog({ ts: "NOW", level: "error", message: e.message }));
+$("btn-stop").onclick = () => api("/api/stop").catch(() => {});
+
+$("btn-claim").onclick = () => api("/api/claim", { retryMinutes: Number($("claim-retry").value) || 0 })
+  .catch((e) => appendLog({ ts: "NOW", level: "error", message: e.message }));
+
+$("btn-spend").onclick = () => api("/api/spend", {
+  budget: $("sp-budget").value,
+  perSession: $("sp-per").value,
+  maxPerSession: $("sp-max").value,
+  sessions: Number($("sp-sessions").value) || 1,
+  autoClaim: $("sp-autoclaim").checked,
+  ignoreFees: $("sp-ignorefees").checked,
+}).catch((e) => appendLog({ ts: "NOW", level: "error", message: e.message }));
+
+$("btn-miners").onclick = () => api("/api/miners", {
+  perSession: $("sp-per").value,
+  maxPerSession: $("sp-max").value,
+}).catch((e) => appendLog({ ts: "NOW", level: "error", message: e.message }));
+
+$("btn-recover").onclick = () => api("/api/recover", { wait: true })
+  .catch((e) => appendLog({ ts: "NOW", level: "error", message: e.message }));
+
+const es = new EventSource("/api/events?token=" + encodeURIComponent(TOKEN));
+es.addEventListener("init", (e) => {
+  const data = JSON.parse(e.data);
+  renderState(data);
+  if (data.miners) renderMiners(data.miners);
+  $("console").innerHTML = "";
+  (data.logs || []).forEach(appendLog);
+});
+es.addEventListener("state", (e) => renderState(JSON.parse(e.data)));
+es.addEventListener("miners", (e) => renderMiners(JSON.parse(e.data)));
+es.addEventListener("log", (e) => appendLog(JSON.parse(e.data)));
+</script>
+</body>
+</html>`;
+
+// ============================================================================
+// 8. BOOTSTRAP
+// ============================================================================
+
+function openBrowser(url) {
+  try {
+    if (process.platform === "darwin") spawn("open", [url], { stdio: "ignore", detached: true }).unref();
+    else if (process.platform === "win32") spawn("cmd", ["/c", "start", "", url], { stdio: "ignore", detached: true }).unref();
+    else spawn("xdg-open", [url], { stdio: "ignore", detached: true }).unref();
+  } catch { /* ignore if headless */ }
+}
+
+async function main() {
+  if (!process.env.FLOP_RPC_TIMEOUT_MS) process.env.FLOP_RPC_TIMEOUT_MS = "60000";
+  await cryptoWaitReady();
+
+  const port = Number(process.env.PORT) || 3847;
+  const server = createServer();
+  server.listen(port, "127.0.0.1", () => {
+    const url = `http://127.0.0.1:${port}`;
+    emitLog(`FLOP Pilot v${VERSION} running locally at ${url}`, "ok");
+    emitLog("Keys and passwords stay strictly in local memory. Press Ctrl+C to exit.");
+    openBrowser(url);
+  });
+}
+
+main().catch((err) => {
+  console.error("Fatal startup error:", err);
+  process.exit(1);
+});
