@@ -35,10 +35,10 @@ import * as sdk from "@flop-labs/sdk";
 // 1. CONSTANTS, INDEXER & FALLBACK MINERS
 // ============================================================================
 
-const VERSION = "1.4.1";
-const DEFAULT_MAX_TOKENS = 256;
-const PROBE_TIMEOUT_MS = 6000;
-const PROBE_CONCURRENCY = 16;
+const VERSION = "1.4.2";
+const DEFAULT_MAX_TOKENS = 64;
+const PROBE_TIMEOUT_MS = 15000;
+const PROBE_CONCURRENCY = 6;
 const SESSION_WALL_TIMEOUT_MS = 3 * 60e3; // 3-minute hard wall-clock guard
 const UNIT = 10n ** 18n;
 const TESTNET_GENESIS = "0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800";
@@ -57,7 +57,7 @@ if (!process.env.FLOP_INDEXER_URL) {
 
 const SESSION_SECONDS = 1200;
 const BLOCK_SECONDS = 1.16;
-const FEE_RESERVE = 30000000000000000n; // 0.03 FLOP reserved for on-chain gas
+const FEE_RESERVE = 15000000000000000n; // 0.015 FLOP reserved for cooperative gas
 const YOUNG_MS = 10 * 60e3;
 const STALL_BLOCKS = 300n;
 const FLOPSCAN_CACHE_MS = 30 * 60e3;
@@ -291,8 +291,23 @@ function rankCandidates(candidates, options = {}) {
   return { ok, skipped };
 }
 
-function sizeEscrow({ perSession, floor, worstTurn, maxPerSession, remaining, available, minEscrow = 0n }) {
-  const need = maxBig(perSession, (floor * 102n) / 100n, worstTurn * 2n, minEscrow);
+function summarizeSkipReasons(skipped) {
+  const counts = new Map();
+  for (const s of skipped) {
+    const key = String(s.reason || "unknown").split(":")[0];
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([k, v]) => `${v} ${k}`)
+    .join(", ");
+}
+
+function sizeEscrow({ perSession, floor, worstTurn, maxPerSession, remaining, available, minEscrow = 0n, isCooperativeOffer = false }) {
+  // Cooperative signed offers (via: "offer") do NOT pay the unconsented force-open floor
+  const effectiveFloor = isCooperativeOffer ? 0n : (floor * 102n) / 100n;
+  const need = maxBig(perSession, effectiveFloor, worstTurn, minEscrow);
   if (need > maxPerSession) return { escrow: null, need, reason: "escrow_above_cap" };
   if (need > remaining) return { escrow: null, need, reason: "over_budget" };
   if (need > available) return { escrow: null, need, reason: "low_balance" };
@@ -599,7 +614,7 @@ async function fetchFlopMeshOffers(currentBlock = 0n) {
 
   // Fetch least-loaded queue order (best-effort)
   try {
-    const liveData = await getJson(`${INDEXER_URL}/live`, 6000);
+    const liveData = await getJson(`${INDEXER_URL}/live`, 8000);
     const list = Array.isArray(liveData?.miners) ? liveData.miners : [];
     list.forEach((m, idx) => {
       if (m?.miner && !liveRankByMiner.has(m.miner)) {
@@ -608,8 +623,19 @@ async function fetchFlopMeshOffers(currentBlock = 0n) {
     });
   } catch { /* non-critical */ }
 
-  // Fetch active signed offers
-  const res = await getJson(`${INDEXER_URL}/api/session-offers?limit=60`, 10000);
+  // Fetch active signed offers with retry for high-latency connections
+  let res = null;
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      res = await getJson(`${INDEXER_URL}/api/session-offers?limit=80`, 20000);
+      break;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < 2) await sleep(1500);
+    }
+  }
+  if (!res) throw lastErr || new Error("FLOPMesh offer feed unreachable");
   const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
 
   for (const row of rows) {
@@ -668,12 +694,7 @@ async function discoverFromGithub() {
       if (comments.length < 100) break;
     }
   }
-  const miners = extractMinerPairs(text);
-  writeFileSync(cacheFile, JSON.stringify({ at: Date.now(), miners }), { mode: 0o600 });
-  return miners;
-}
-
-async function loadCandidates(api) {
+async function loadCandidates(api, { offerOnly = true } = {}) {
   const block = api ? await currentFinalizedBlock(api) : 0n;
   try {
     const offers = await fetchFlopMeshOffers(block);
@@ -681,9 +702,14 @@ async function loadCandidates(api) {
       emitLog(`Loaded ${offers.length} live signed cooperative offers from FLOPMesh (${INDEXER_URL}).`, "ok");
       return offers;
     }
-    emitLog("FLOPMesh returned 0 active signed offers; falling back to miner directory.", "warn");
+    emitLog("FLOPMesh returned 0 active signed offers right now.", "warn");
   } catch (err) {
-    emitLog(`FLOPMesh offer feed warning (${err.message}); falling back to miner directory.`, "warn");
+    emitLog(`FLOPMesh offer feed warning (${err.message}).`, "warn");
+  }
+
+  // Strict Offer-Only Mode: never fall back to legacy via:force (prevents 22-min PendingAck lockups)
+  if (offerOnly) {
+    return [];
   }
 
   let discovered = [];
@@ -843,11 +869,11 @@ async function evaluateMiners(api, candidates, p) {
   const consts = chainConstants(api);
   const promptTokens = BigInt(Math.ceil(p.promptChars / 2) + 16);
   const wantModel = typeof p.model === "string" && p.model.trim() ? p.model.trim().toLowerCase() : null;
-  const skipHomeNodes = p.skipHomeNodes !== false;
+  const skipHomeNodes = p.skipHomeNodes === true;
   const gateOptions = { allowUnproven: p.allowUnproven === true, skipHomeNodes };
+  const minimums = loadMinimums();
 
-  const preFiltered = skipHomeNodes ? candidates.filter((c) => !isHomeNode(c.endpoint)) : candidates;
-  const checked = await mapLimit(preFiltered, PROBE_CONCURRENCY, async (c) => {
+  const checked = await mapLimit(candidates, PROBE_CONCURRENCY, async (c) => {
     const out = {
       ...c,
       flopscan: null,
@@ -862,6 +888,36 @@ async function evaluateMiners(api, candidates, p) {
       out.proof = { ok: false, reason: "stopped" };
       return out;
     }
+    if (skipHomeNodes && isHomeNode(c.endpoint)) {
+      out.proof = { ok: false, reason: "home_node_skipped" };
+      return out;
+    }
+    if (wantModel && out.model && out.model.toLowerCase() !== wantModel) {
+      out.proof = { ok: false, reason: `other_model:${out.model}` };
+      return out;
+    }
+
+    // Fast pre-filter for signed offers BEFORE network probing so we don't choke slow VPNs on unaffordable miners
+    if (c.hasSignedOffer) {
+      const preMin = maxBig(c.offerMinEscrow ?? 0n, minimums[c.address] ?? 0n);
+      const preSize = sizeEscrow({
+        perSession: p.perSession,
+        floor: 0n,
+        worstTurn: 0n,
+        maxPerSession: p.maxPerSession,
+        remaining: p.remaining,
+        available: p.available,
+        minEscrow: preMin,
+        isCooperativeOffer: true,
+      });
+      if (preSize.escrow === null) {
+        out.proof = { ok: true, model: out.model, latencyMs: null };
+        out.escrow = null;
+        out.escrowReason = `${preSize.reason}:${formatFlop(preSize.need, 4)}`;
+        return out;
+      }
+    }
+
     out.proof = await probeEndpoint(c.endpoint, c.address);
     if (!out.proof.ok) return out;
     out.model = out.proof.model || out.model;
@@ -874,28 +930,35 @@ async function evaluateMiners(api, candidates, p) {
     return out;
   });
 
-  const servable = checked.filter((c) => c.proof?.ok === true && (c.capacity === null || c.capacity.fits !== false));
+  // Only query FLOPScan for non-offer fallback miners; live signed offers are already verified & ready
+  const servable = checked.filter((c) => c.proof?.ok === true && c.escrowReason === null && (c.capacity === null || c.capacity.fits !== false));
+  const nonOfferServable = servable.filter((c) => !c.hasSignedOffer);
   const cache = loadFlopscanCache();
   const breaker = { failures: 0, down: false };
-  await mapLimit(servable, 6, async (c) => {
-    if (state.stopRequested) return;
-    c.flopscan = await fetchFlopscan(c.address, now, cache, breaker);
-  });
-  saveFlopscanCache(cache);
+  if (nonOfferServable.length > 0) {
+    await mapLimit(nonOfferServable, 4, async (c) => {
+      if (state.stopRequested) return;
+      c.flopscan = await fetchFlopscan(c.address, now, cache, breaker);
+    });
+    saveFlopscanCache(cache);
+  }
 
-  const minimums = loadMinimums();
   for (const c of servable) {
     if (!c.hasSignedOffer && flopscanGate(c.flopscan, gateOptions) !== null) continue;
     const price = p.catalog.get(`${c.address}|${c.model}`) ?? DEFAULT_PRICE;
     const worstTurn = consts.basePerTurn + (promptTokens + BigInt(p.maxTokens)) * price.gnPerToken * price.flopPerGn;
-    const minEscrow = maxBig(
-      c.offerMinEscrow ?? 0n,
-      minimums[c.address] ?? 0n,
-      c.flopscan?.minPaidEscrow ?? 0n
-    );
+    const minEscrow = c.hasSignedOffer
+      ? maxBig(c.offerMinEscrow ?? 0n, minimums[c.address] ?? 0n)
+      : maxBig(minimums[c.address] ?? 0n, c.flopscan?.minPaidEscrow ?? 0n);
     const sized = sizeEscrow({
-      perSession: p.perSession, floor: c.floor, worstTurn, maxPerSession: p.maxPerSession,
-      remaining: p.remaining, available: p.available, minEscrow,
+      perSession: p.perSession,
+      floor: c.floor,
+      worstTurn,
+      maxPerSession: p.maxPerSession,
+      remaining: p.remaining,
+      available: p.available,
+      minEscrow,
+      isCooperativeOffer: c.hasSignedOffer === true,
     });
     c.escrow = sized.escrow;
     if (sized.escrow === null) c.escrowReason = `${sized.reason}:${formatFlop(sized.need, 4)}`;
@@ -906,7 +969,7 @@ async function evaluateMiners(api, candidates, p) {
 function cheapestAboveCap(ranking) {
   let best = null;
   for (const c of ranking.skipped) {
-    if (!c.reason.startsWith("escrow_above_cap:")) continue;
+    if (!c.reason.startsWith("escrow_above_cap:") && !c.reason.startsWith("low_balance:") && !c.reason.startsWith("over_budget:")) continue;
     const need = parseFlop(c.reason.split(":")[1]);
     if (best === null || need < best.need) best = { host: hostOf(c.endpoint), need };
   }
@@ -1316,15 +1379,15 @@ async function refreshWalletStatus() {
   }
 }
 
-async function taskScanMiners({ maxPerSession = "1", perSession = "0.5", maxTokens = DEFAULT_MAX_TOKENS, skipHomeNodes = true, model = "", allowUnproven = false }) {
+async function taskScanMiners({ maxPerSession = "1", perSession = "0.5", maxTokens = DEFAULT_MAX_TOKENS, skipHomeNodes = false, model = "", allowUnproven = false }) {
   emitLog(`Connecting to ${state.rpc} & FLOPMesh to scan live signed offers...`);
   const api = await connectReadOnly();
   try {
-    const candidates = await loadCandidates(api);
-    emitLog(`Fast-probing ${candidates.length} calibrated endpoints (6s timeout, 16x parallel${skipHomeNodes ? ", skipping .ts.net" : ""})...`);
+    const candidates = await loadCandidates(api, { offerOnly: true });
+    emitLog(`Fast-probing affordable offers from ${candidates.length} live signed offers (15s timeout, 6x parallel${skipHomeNodes ? ", skipping .ts.net" : ""})...`);
     const maxCap = parseFlop(maxPerSession, "Max per session");
     const per = parseFlop(perSession, "Per session");
-    const tokens = Math.max(128, Math.min(2048, Number(maxTokens) || DEFAULT_MAX_TOKENS));
+    const tokens = Math.max(32, Math.min(2048, Number(maxTokens) || DEFAULT_MAX_TOKENS));
     const avgPromptChars = Math.round(PROMPTS.reduce((sum, x) => sum + x.length, 0) / PROMPTS.length) + 12;
     const ranking = await evaluateMiners(api, candidates, {
       perSession: per,
@@ -1359,9 +1422,10 @@ async function taskScanMiners({ maxPerSession = "1", perSession = "0.5", maxToke
     };
     state.lastMiners = result;
     broadcast("miners", result);
-    emitLog(`Scan complete: ${result.ok.length} ready cooperative miners found (${result.skippedCount} skipped).`, result.ok.length > 0 ? "ok" : "warn");
+    const reasonSummary = summarizeSkipReasons(ranking.skipped);
+    emitLog(`Scan complete: ${result.ok.length} ready cooperative offers found (${result.skippedCount} skipped${reasonSummary ? ": " + reasonSummary : ""}).`, result.ok.length > 0 ? "ok" : "warn");
     if (result.ok.length === 0 && result.cheapestHint) {
-      emitLog(`Tip: Cheapest active miner (${result.cheapestHint.host}) needs Max Per Session >= ${result.cheapestHint.need} FLOP.`, "warn");
+      emitLog(`Tip: Cheapest active offer (${result.cheapestHint.host}) needs Max Per Session >= ${result.cheapestHint.need} FLOP.`, "warn");
     }
   } finally {
     await api.disconnect();
@@ -1492,22 +1556,22 @@ async function runOneDirectSession(client, journal, entry, chosen, prompt, maxTo
 
 async function taskSpend(opts) {
   if (!state.pair) throw new Error("Unlock a wallet first.");
-  const budget = parseFlop(opts.budget ?? "0.92", "Budget");
+  const budget = parseFlop(opts.budget ?? "0.90", "Budget");
   const perSession = parseFlop(opts.perSession ?? "0.50", "Per session");
-  const maxPerSession = parseFlop(opts.maxPerSession ?? "0.95", "Max per session");
+  const maxPerSession = parseFlop(opts.maxPerSession ?? "0.90", "Max per session");
   const maxSessions = Math.max(1, Math.min(50, Number(opts.sessions) || 1));
-  const maxTokens = Math.max(128, Math.min(2048, Number(opts.maxTokens) || DEFAULT_MAX_TOKENS));
+  const maxTokens = Math.max(32, Math.min(2048, Number(opts.maxTokens) || DEFAULT_MAX_TOKENS));
   if (maxTokens > 1024) {
     emitLog(`Note: Max Output Tokens (${maxTokens}) asks for a long reply; the SDK waits at most 60s for a miner reply.`, "warn");
   }
-  const skipHomeNodes = opts.skipHomeNodes !== false;
+  const skipHomeNodes = opts.skipHomeNodes === true;
+  const offerOnly = opts.allowForceFallback !== true;
   const model = typeof opts.model === "string" ? opts.model.trim() : "";
   const autoClaim = opts.autoClaim === true;
   const ignoreFees = opts.ignoreFees === true;
   const allowUnproven = opts.allowUnproven === true;
 
-  emitLog(`Starting cooperative farming run: budget ${formatFlop(budget, 4)} FLOP, session range ${formatFlop(perSession, 4)}–${formatFlop(maxPerSession, 4)} FLOP, max ${maxSessions} sessions, ${maxTokens} max tokens.`);
-  const clientRef = { current: await connectSigner(state.pair) };
+  emitLog(`Starting strict cooperative farming: budget ${formatFlop(budget, 4)} FLOP, range ${formatFlop(perSession, 4)}–${formatFlop(maxPerSession, 4)} FLOP, max ${maxSessions} sessions, ${maxTokens} tokens (${offerOnly ? "offer-only" : "offer+fallback"}).`);
   try {
     const journal = openJournal(state.address);
     for (const entry of pendingEntries(journal)) {
@@ -1578,10 +1642,10 @@ async function taskSpend(opts) {
       if (!(await waitForFinality(clientRef.current.api))) break;
 
       // Refresh live signed offers right before each session so offers are never expired
-      const candidates = await loadCandidates(clientRef.current.api);
+      const candidates = await loadCandidates(clientRef.current.api, { offerOnly });
       const prompt = PROMPTS[(n - 1) % PROMPTS.length];
       const pool = candidates.filter((c) => !cooldown.has(c.address));
-      emitLog(`Fast-evaluating ${pool.length} live offers for session #${n}...`);
+      emitLog(`Evaluating ${pool.length} live signed offers for session #${n}...`);
       const ranking = await evaluateMiners(clientRef.current.api, pool, {
         perSession, maxPerSession, remaining, available, maxTokens, promptChars: prompt.length + 12,
         skipHomeNodes, model, allowUnproven, catalog,
@@ -1596,14 +1660,16 @@ async function taskSpend(opts) {
       if (!chosen) {
         idleRounds++;
         const cheapest = cheapestAboveCap(ranking);
-        if (idleRounds > 2) {
-          emitLog("No suitable active offer found right now.", "warn");
-          if (cheapest) {
-            emitLog(`Hint: Cheapest active miner (${cheapest.host}) asks ${formatFlop(cheapest.need, 4)} FLOP. Raise Max Per Session Cap or remaining budget to match.`, "warn");
-          }
+        const reasonSummary = summarizeSkipReasons(ranking.skipped);
+        if (reasonSummary) emitLog(`Skipped offers breakdown: ${reasonSummary}`, "warn");
+        if (cheapest) {
+          emitLog(`Cheapest live offer right now (${cheapest.host}) asks ${formatFlop(cheapest.need, 4)} FLOP (your available: ${formatFlop(available, 4)} FLOP, cap: ${formatFlop(maxPerSession, 4)} FLOP).`, "warn");
+        }
+        if (idleRounds > 3) {
+          emitLog("No suitable cooperative offer found right now. Stopping safely without locking funds.", "warn");
           break;
         }
-        emitLog("No eligible offer available; retrying in 20s...", "warn");
+        emitLog("Waiting 20s for fresh cooperative offers...", "warn");
         for (let s = 0; s < 20 && !state.stopRequested; s++) await sleep(1000);
         continue;
       }
@@ -2150,16 +2216,16 @@ const DASHBOARD_HTML = `<!doctype html>
       <div class="card-head">
         <h2>3. Farm Inference (Cooperative Offers)</h2>
       </div>
-      <p class="desc">Uses live signed offers (<code>via: "offer"</code>) from FLOPMesh for instant channel open &amp; fast voucher settlement.</p>
+      <p class="desc">Uses live signed offers (<code>via: "offer"</code>) from FLOPMesh for instant channel open &amp; fast voucher settlement. Never uses stuck force-opens.</p>
       <div class="preset-bar">
-        <button class="preset" onclick="applyPreset(0.92, 0.50, 0.92, 1, 128)">Day 1 Unlock (0.92 FLOP)</button>
-        <button class="preset" onclick="applyPreset(9.60, 0.50, 1.20, 12, 256)">Daily 10 FLOP Turbo</button>
-        <button class="preset" onclick="applyPreset(9.60, 0.80, 2.00, 10, 512)">High-Compute G_n Boost</button>
+        <button class="preset" onclick="applyPreset(0.90, 0.50, 0.90, 1, 64)">Day 1 Unlock (0.90 FLOP)</button>
+        <button class="preset" onclick="applyPreset(9.60, 0.50, 1.20, 12, 128)">Daily 10 FLOP Turbo</button>
+        <button class="preset" onclick="applyPreset(9.60, 0.80, 2.00, 10, 256)">High-Compute G_n Boost</button>
       </div>
       <div class="row">
         <div>
           <label for="sp-budget">Total Budget (FLOP)</label>
-          <input type="text" id="sp-budget" value="0.92">
+          <input type="text" id="sp-budget" value="0.90">
         </div>
         <div>
           <label for="sp-sessions">Max Sessions</label>
@@ -2173,15 +2239,15 @@ const DASHBOARD_HTML = `<!doctype html>
         </div>
         <div>
           <label for="sp-max">Max Per Session Cap (FLOP)</label>
-          <input type="text" id="sp-max" value="0.92">
+          <input type="text" id="sp-max" value="0.90">
         </div>
       </div>
       <div>
-        <label for="sp-tokens">Max Output Tokens (128–256 = Fastest Settlement, 128–2048)</label>
-        <input type="number" id="sp-tokens" value="128" min="128" max="2048" step="128">
+        <label for="sp-tokens">Max Output Tokens (32–128 = Fastest Settlement, 32–2048)</label>
+        <input type="number" id="sp-tokens" value="64" min="32" max="2048" step="32">
       </div>
       <div style="display:flex;gap:14px;flex-wrap:wrap">
-        <label class="check"><input type="checkbox" id="sp-skiphome" checked> Skip slow home nodes (.ts.net)</label>
+        <label class="check"><input type="checkbox" id="sp-skiphome"> Skip home nodes (.ts.net)</label>
         <label class="check"><input type="checkbox" id="sp-autoclaim"> Auto-claim if low</label>
         <label class="check"><input type="checkbox" id="sp-ignorefees"> Ignore high fee warning</label>
       </div>
@@ -2567,16 +2633,17 @@ $("btn-spend").onclick = () => api("/api/spend", {
   perSession: $("sp-per").value,
   maxPerSession: $("sp-max").value,
   sessions: Number($("sp-sessions").value) || 1,
-  maxTokens: Number($("sp-tokens").value) || 128,
+  maxTokens: Number($("sp-tokens").value) || 64,
   skipHomeNodes: $("sp-skiphome").checked,
   autoClaim: $("sp-autoclaim").checked,
   ignoreFees: $("sp-ignorefees").checked,
+  allowForceFallback: false,
 }).catch((e) => appendLog({ ts: "NOW", level: "error", message: e.message }));
 
 $("btn-miners").onclick = () => api("/api/miners", {
   perSession: $("sp-per").value,
   maxPerSession: $("sp-max").value,
-  maxTokens: Number($("sp-tokens").value) || 128,
+  maxTokens: Number($("sp-tokens").value) || 64,
   skipHomeNodes: $("sp-skiphome").checked,
 }).catch((e) => appendLog({ ts: "NOW", level: "error", message: e.message }));
 
