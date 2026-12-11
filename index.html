@@ -11,8 +11,8 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <!-- Crypto libraries for Polkadot JSON Keystore v3 (scrypt + xsalsa20-poly1305) -->
-  <script src="https://cdn.jsdelivr.net/npm/tweetnacl@1.0.3/nacl-fast.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/scrypt-js@3.0.1/scrypt.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tweetnacl@1.0.3/nacl-fast.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script src="https://cdn.jsdelivr.net/npm/scrypt-js@3.0.1/scrypt.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <script>
     tailwind.config = {
       darkMode: 'class',
@@ -58,9 +58,9 @@
           </svg>
         </div>
         <div>
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
             <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-white">FLOP Pilot Studio</h1>
-            <span class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-surface2 border border-border text-cyan-300">v1.3.0</span>
+            <span class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300">v1.4.2 Cooperative Offer</span>
           </div>
           <p class="text-xs sm:text-sm text-slate-400">100% browser-side Ed25519 DID, FLOP Wallet &amp; Testnet Farming Hub</p>
         </div>
@@ -122,8 +122,8 @@
       <div class="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-4 text-xs sm:text-sm text-emerald-200 flex gap-3 items-start">
         <svg class="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>
         <div>
-          <strong class="font-semibold text-emerald-100">Testnet Status (30 November): Scoring has started.</strong>
-          From block <strong class="font-mono text-white">#448,897</strong>, every settled inference payment to an independent miner earns <strong>Agent vouchers</strong>; earlier activity does not count. Use Step 3 for signed agent claims and Step 4 (<strong>FLOP Pilot</strong>) to spend FLOP on miners.
+          <strong class="font-semibold text-emerald-100">Testnet Status: Scoring is Live (v1.4.2 Cooperative Offers).</strong>
+          From block <strong class="font-mono text-white">#448,897</strong>, every settled inference payment to an independent miner earns <strong>Agent vouchers</strong>. FLOP Pilot v1.4.2 uses direct <strong>FLOPMesh signed offers (<code>via: "offer"</code>)</strong> + <strong>SDK 0.17.1</strong> async faucet queues to eliminate <code>PendingAck</code> lockups and settle in seconds.
         </div>
       </div>
     </div>
@@ -226,7 +226,7 @@
         <h2 class="text-lg font-bold text-white">Get Test FLOP from the Faucet</h2>
       </div>
       <p class="text-xs sm:text-sm text-slate-400 mb-4">
-        Your DID is also your FLOP address (same Ed25519 key in Substrate SS58 form). The testnet faucet accepts signed agent claims: <strong class="text-slate-200">1 test FLOP</strong> on your first claim; 24 hours later, <strong class="text-slate-200">10 FLOP</strong> after completing a paid inference session (&ge; 0.5 FLOP) with an independent miner (max 10 FLOP per rolling 24h).
+        Your DID is also your FLOP address (same Ed25519 key in Substrate SS58 form). The testnet faucet accepts signed agent claims: <strong class="text-slate-200">1 test FLOP</strong> on your first claim; 24 hours later, <strong class="text-slate-200">10 FLOP+</strong> (scaling with your settled spend) after completing a paid inference session (&ge; 0.5 FLOP) with an independent miner.
       </p>
 
       <!-- Important Route Warning -->
@@ -271,7 +271,7 @@
       <!-- Alternative Browser Wallet & Verified-Human Info -->
       <div class="mt-4 pt-4 border-t border-border space-y-3 text-xs text-slate-400">
         <p>
-          <strong class="text-slate-300">Prefer not to use Terminal?</strong> Import your <code class="font-mono text-slate-300">flop-wallet-*.json</code> into Talisman, SubWallet, or Polkadot.js, open <a href="https://faucet.flop.network" target="_blank" rel="noopener" class="text-emerald-400 hover:text-emerald-300 underline decoration-emerald-500/50 font-semibold transition">faucet.flop.network</a>, and click <em>Connect wallet → Request FLOP → Sign</em>. Or simply click <strong>Claim from Faucet</strong> inside FLOP Pilot (Step 4) for automatic 3-hour Patient Mode retries.
+          <strong class="text-slate-300">Prefer automatic queue handling?</strong> Simply click <strong>Claim from Faucet</strong> inside <strong>FLOP Pilot v1.4.2</strong> (Step 4) — powered by SDK 0.17.1 with automatic <code>Capacity Full</code> / <code>Grant Pending</code> queue retries (up to 3 hours Patient Mode) without losing your place in line. Or import your <code class="font-mono text-slate-300">flop-wallet-*.json</code> into Talisman, SubWallet, or Polkadot.js and claim on <a href="https://faucet.flop.network" target="_blank" rel="noopener" class="text-emerald-400 hover:text-emerald-300 underline decoration-emerald-500/50 font-semibold transition">faucet.flop.network</a>.
         </p>
         <div class="rounded-xl bg-bg border border-border p-3.5">
           <div class="font-semibold text-slate-200 mb-1">Verified-Human Route — 500–2,000 test FLOP</div>
@@ -284,22 +284,25 @@
 
     <!-- Step 4: Run Local FLOP Pilot Dashboard -->
     <section class="rounded-2xl bg-gradient-to-b from-surface to-surface2/60 border border-primary/40 p-5 sm:p-6 shadow-xl">
-      <div class="flex items-center gap-3 mb-3">
-        <span class="w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-400 font-mono font-bold text-sm flex items-center justify-center">4</span>
-        <h2 class="text-lg font-bold text-white">Spend FLOP on Inference (FLOP Pilot)</h2>
+      <div class="flex items-center justify-between gap-2 flex-wrap mb-3">
+        <div class="flex items-center gap-3">
+          <span class="w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-400 font-mono font-bold text-sm flex items-center justify-center">4</span>
+          <h2 class="text-lg font-bold text-white">Spend FLOP on Inference (FLOP Pilot v1.4.2)</h2>
+        </div>
+        <span class="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">Strict Offer-Only · Zero PendingAck</span>
       </div>
       <p class="text-xs sm:text-sm text-slate-300 mb-4">
-        This is the step that determines your airdrop share: settled inference payments to independent miners. Run the open-source <strong class="text-white">FLOP Pilot</strong> local dashboard on your own computer using your downloaded <code class="font-mono text-emerald-300">flop-wallet-*.json</code> file. It automatically finds the least-busy active miner, pays fairly, and refunds any stuck channel.
+        This is the step that determines your airdrop share: settled inference payments to independent miners. Run the open-source <strong class="text-white">FLOP Pilot v1.4.2</strong> local dashboard on your own computer using your downloaded <code class="font-mono text-emerald-300">flop-wallet-*.json</code> file. It fetches live signed cooperative offers from <strong class="text-white">FLOPMesh (<code>via: "offer"</code>)</strong> so channels open instantly and settle in ~10–30 seconds without 22-minute stuck refunds.
       </p>
 
       <div class="rounded-xl bg-bg border border-border p-4 mb-4 space-y-2.5">
         <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-mono uppercase tracking-wider text-slate-400">Quick Setup (Node.js 20+ · run in folder with flop-pilot.mjs)</span>
+          <span class="text-xs font-mono uppercase tracking-wider text-slate-400">Quick Setup (Node.js 20+ · SDK 0.17.1 · run in folder with flop-pilot.mjs)</span>
           <button onclick="copyValue('setup-cmd', this)" class="px-2.5 py-1 rounded-lg bg-surface2 hover:bg-slate-800 border border-border text-xs font-semibold text-slate-200 transition">Copy Commands</button>
         </div>
         <pre id="setup-cmd" class="font-mono text-xs text-emerald-300 overflow-x-auto leading-relaxed">npm init -y && npm pkg set type=module
-npm install @flop-labs/sdk@0.16.0 @polkadot/api@^17.0.2 @polkadot/keyring@^14.0.3 @polkadot/util@^14.0.3 @polkadot/util-crypto@^14.0.3
-node flop-pilot.mjs</pre>
+npm install @flop-labs/sdk@0.17.1 @polkadot/api@^17.0.2 @polkadot/keyring@^14.0.3 @polkadot/util@^14.0.3 @polkadot/util-crypto@^14.0.3
+node --dns-result-order=ipv4first flop-pilot.mjs</pre>
       </div>
 
       <div class="flex flex-wrap gap-2.5 mb-4">
@@ -1171,6 +1174,7 @@ $('btn-perf-fetch').onclick = async () => {
   const opt = { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' };
   const encAddr = encodeURIComponent(addr);
   const endpoints = [
+    `https://testnet.flopscan.io/api/accounts/${encAddr}/inference-spend`,
     `https://testnet.flopscan.io/api/accounts/${encAddr}/sessions?limit=250`,
     `https://testnet.flopscan.io/api/accounts/${encAddr}`,
   ];
@@ -1294,6 +1298,7 @@ $('btn-rank-fetch').onclick = async () => {
   const opt = { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' };
 
   const accEndpoints = [
+    `https://testnet.flopscan.io/api/accounts/${encAddr}/vouchers`,
     `https://testnet.flopscan.io/api/leaderboard/${encAddr}`,
     `https://testnet.flopscan.io/api/vouchers/${encAddr}`,
     `https://testnet.flopscan.io/api/accounts/${encAddr}`,
@@ -1331,7 +1336,18 @@ $('btn-rank-fetch').onclick = async () => {
       `then use the <strong>Manual Gap Calculator</strong> below.`, 'warn');
   }
 
-  const vouchers = parseSafeNum(accData?.vouchers ?? accData?.agentVouchers ?? accData?.totalVouchers ?? accData?.score);
+  // Handle nested streams array if returned by /api/accounts/<addr>/vouchers
+  let streamTotal = null;
+  if (Array.isArray(accData?.streams)) {
+    let sum = 0;
+    for (const st of accData.streams) {
+      const val = parseSafeNum(st?.units ?? st?.vouchers ?? st?.amount ?? st?.total);
+      if (val !== null) sum += val;
+    }
+    if (sum > 0) streamTotal = sum;
+  }
+
+  const vouchers = parseSafeNum(accData?.vouchers ?? accData?.agentVouchers ?? accData?.totalVouchers ?? accData?.score) ?? streamTotal;
   const delta24h = parseSafeNum(accData?.vouchers24h ?? accData?.delta24h ?? accData?.gain24h);
   const rank = parseSafeNum(accData?.rank ?? accData?.liveRank ?? accData?.position);
   const total = parseSafeNum(accData?.totalParticipants ?? accData?.totalAccounts ?? lbData?.totalParticipants ?? lbData?.total);

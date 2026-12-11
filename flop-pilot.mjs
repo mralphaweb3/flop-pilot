@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * FLOP Pilot (v1.4.0 — Cooperative Offer & High-Speed Settlement Edition)
+ * FLOP Pilot (v1.4.2 — Strict Cooperative Offer & High-Speed Settlement Edition)
  * Local Web Dashboard & Automated Agent for FLOP Testnet.
  *
  * Key Reliability & Speed Fixes (v1.4.0):
@@ -694,6 +694,11 @@ async function discoverFromGithub() {
       if (comments.length < 100) break;
     }
   }
+  const miners = extractMinerPairs(text);
+  writeFileSync(cacheFile, JSON.stringify({ at: Date.now(), miners }), { mode: 0o600 });
+  return miners;
+}
+
 async function loadCandidates(api, { offerOnly = true } = {}) {
   const block = api ? await currentFinalizedBlock(api) : 0n;
   try {
@@ -1572,6 +1577,7 @@ async function taskSpend(opts) {
   const allowUnproven = opts.allowUnproven === true;
 
   emitLog(`Starting strict cooperative farming: budget ${formatFlop(budget, 4)} FLOP, range ${formatFlop(perSession, 4)}–${formatFlop(maxPerSession, 4)} FLOP, max ${maxSessions} sessions, ${maxTokens} tokens (${offerOnly ? "offer-only" : "offer+fallback"}).`);
+  const clientRef = { current: await connectSigner(state.pair) };
   try {
     const journal = openJournal(state.address);
     for (const entry of pendingEntries(journal)) {
