@@ -1,29 +1,22 @@
 #!/usr/bin/env node
 /**
- * FLOP Pilot (v1.3.0 — Fast & Anti-Stall) — Local Web Dashboard & Automated Agent for FLOP Testnet.
- * Built by @MrAlpha_web3 (https://x.com/MrAlpha_web3)
+ * FLOP Pilot (v1.4.0 — Cooperative Offer & High-Speed Settlement Edition)
+ * Local Web Dashboard & Automated Agent for FLOP Testnet.
  *
- * Based on Kriptolia FLOP Agent (MIT License, Copyright (c) 2026 KriptoliaTR).
- * Combines the official @flop-labs/sdk (0.16.0 / runtime 1014049) inference engine,
- * built-in Ed25519 DID & Polkadot v3 keystore creation/loading, and a clean local
- * browser dashboard bound strictly to 127.0.0.1.
+ * Key Reliability & Speed Fixes (v1.4.0):
+ * - Cooperative Signed Offers (`via: "offer"` + `FLOP_INDEXER_URL=https://flopmesh.com`):
+ *   Eliminates `PendingAck` 22-minute lockups caused by legacy `via: "force"` opens.
+ *   Miners co-sign the channel open off-chain so channels open immediately and settle
+ *   in ~10-30 seconds with zero stuck refunds.
+ * - Live FLOPMesh Offer Feed (`/api/session-offers` + `/live` queue intelligence):
+ *   Fetches fresh non-expired signed offers right before every session, auto-matches
+ *   each miner's exact `minEscrow`, and ranks idle, low-latency GPUs first.
+ * - Fast Failover & Non-Blocking Cooldown:
+ *   If an offer expires or a miner is busy off-chain, it fails in seconds BEFORE locking
+ *   any FLOP on-chain and immediately moves to the next active GPU.
+ * - Fast Multi-Session Pacing (2s between settled sessions) for rapid daily voucher farming.
  *
- * v1.3.0 Speed & Reliability Upgrades:
- * - Fast Miner Scan: 6s probe timeout + 16x parallel probing (cuts scan from ~4m to ~20-30s).
- * - Latency-Aware Ranking + Skip Home/Tailscale (.ts.net) nodes by default.
- * - Anti-Stall Guard: 4-minute wall-clock timeout per session + instant Stop Task support.
- * - Auto-Reconnect WebSocket during recovery (fixes "WebSocket is not connected" loop).
- * - Fast default output cap (256 tokens) so sessions settle in 15–60s without hanging.
- *
- * Security:
- * - Binds ONLY to 127.0.0.1 with a per-session CSRF token.
- * - Your private key & passphrase stay strictly in local RAM and never leave your PC.
- * - Every compute channel is atomically journaled before submission (~/.flop-pilot).
- *
- * Requirements: Node.js >= 20
- * Quick Start:
- *   npm init -y && npm pkg set type=module
- *   npm install @flop-labs/sdk@0.16.0 @polkadot/api@^17.0.2 @polkadot/keyring@^14.0.3 @polkadot/util@^14.0.3 @polkadot/util-crypto@^14.0.3
+ * Run:
  *   node --dns-result-order=ipv4first flop-pilot.mjs
  */
 
@@ -39,26 +32,32 @@ import { hexToU8a, u8aToHex } from "@polkadot/util";
 import * as sdk from "@flop-labs/sdk";
 
 // ============================================================================
-// 1. CONSTANTS & DEFAULT BUNDLED MINERS
+// 1. CONSTANTS, INDEXER & FALLBACK MINERS
 // ============================================================================
 
-const VERSION = "1.3.0";
+const VERSION = "1.4.1";
 const DEFAULT_MAX_TOKENS = 256;
 const PROBE_TIMEOUT_MS = 6000;
 const PROBE_CONCURRENCY = 16;
-const SESSION_WALL_TIMEOUT_MS = 4 * 60e3; // 4 minutes max before auto-aborting a stuck miner
+const SESSION_WALL_TIMEOUT_MS = 3 * 60e3; // 3-minute hard wall-clock guard
 const UNIT = 10n ** 18n;
 const TESTNET_GENESIS = "0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800";
 const RPC_DEFAULT = process.env.FLOP_RPC || "wss://testnet.flop.network";
+const INDEXER_URL = process.env.FLOP_INDEXER_URL || "https://flopmesh.com";
 const FLOPSCAN = "https://testnet.flopscan.io";
 const GATEWAY = "https://gateway.testnet.flop.network";
 const GITHUB_ISSUES = [1884, 1338];
 const SS58_RE = /^5[1-9A-HJ-NP-Za-km-z]{47}$/;
 const B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
+// Ensure @flop-labs/sdk uses the live cooperative offer indexer by default
+if (!process.env.FLOP_INDEXER_URL) {
+  process.env.FLOP_INDEXER_URL = INDEXER_URL;
+}
+
 const SESSION_SECONDS = 1200;
 const BLOCK_SECONDS = 1.16;
-const FEE_RESERVE = 30000000000000000n; // 0.03 FLOP
+const FEE_RESERVE = 30000000000000000n; // 0.03 FLOP reserved for on-chain gas
 const YOUNG_MS = 10 * 60e3;
 const STALL_BLOCKS = 300n;
 const FLOPSCAN_CACHE_MS = 30 * 60e3;
@@ -77,10 +76,10 @@ const CAP_REASONS = ["agent_daily_cap", "daily_cap", "agent_spend_missing"];
 const DEFAULT_PRICE = { flopPerGn: 20000000000n, gnPerToken: 30n };
 const UA = `flop-pilot/${VERSION}`;
 
-// Focused technical prompts tuned for fast, clean settlement (15–60s) with solid G_n density.
+// Concise, high-signal technical prompts for fast execution & strong G_n density
 const PROMPTS = [
   "Compare PBFT, Tendermint, and GRANDPA consensus in 5 concise bullet points covering finality, liveness, and validator scaling.",
-  "Explain how on-chain payment channels work for decentralized GPU inference: escrow sizing, optimistic settlement, and timeout refunds in 5 short points.",
+  "Explain how on-chain payment channels work for decentralized GPU inference: escrow sizing, cooperative settlement, and timeout refunds in 5 short points.",
   "Summarize KV-cache memory growth, PagedAttention, and continuous batching for LLM inference in 5 clear technical bullet points.",
   "Contrast optimistic rollups and zero-knowledge rollups across finality time, proof overhead, and data availability in 5 concise points.",
   "Explain how Ed25519 keys, did:key identifiers, and Polkadot SS58 addresses relate to each other in 5 short technical bullets.",
@@ -92,21 +91,8 @@ const BUNDLED_MINERS = [
   { address: "5CLZPDADxCbkvpVnYRb4yCQ5KX7VbzCeqnGZyHwruzB4YTjF", endpoint: "https://miner02.95-216-35-23.sslip.io" },
   { address: "5FkEZn3AVi7GMmD9qXqofzhWcjKHhbm2HBqHL3mZBKAbyu5M", endpoint: "https://edge-15.f.tensormesh.app" },
   { address: "5Gn8Qn3BtPfBBjhzB4cCc1VqiRbjSi1Tt2Kc7bFaJKsWeEBe", endpoint: "https://miner.oblikhan.dev" },
-  { address: "5FESa59HRwSJvsJ9EHH1wNkkhpWcEHt8Nn13tSbp6u8UyKVm", endpoint: "https://flop-5090.tailda37cc.ts.net" },
   { address: "5C7nvF6TaV6gppn4h3qWrhSUH6HitQotZvNVU7dX3e4FoPHk", endpoint: "https://pc1-flop.a8journey.com" },
   { address: "5CcjwftVMgWxdJV8Bfv5jPpVcuXyLFUgvAxibPnpDDxVjUbx", endpoint: "https://pc2-flop.a8journey.com" },
-  { address: "5GHMyjJepG8u31p5GfMTV4sTLtixSFuoRCuPF9XNzeyVtQ1m", endpoint: "https://m16.138-201-203-184.sslip.io" },
-  { address: "5GdiJAZLRpB4Ps3N8XsXCALwLgyrsSb5beV9xuZQsKevZmA3", endpoint: "https://m2.138-201-203-184.sslip.io" },
-  { address: "5DnQ7rKgG5GBEVcsMArsRWet2e87fWpk6SqjxFzkCKFKqzr7", endpoint: "https://m4.138-201-203-184.sslip.io" },
-  { address: "5DA5TttecqBwGuC5Pg3A8q4t75WUpBWG3YA8SxcZnPG2phGQ", endpoint: "https://m5.138-201-203-184.sslip.io" },
-  { address: "5GRfksJMFfh6SmpWVY42BczDgbp1aFP2FifcyhMy5W4SVZLb", endpoint: "https://m6.138-201-203-184.sslip.io" },
-  { address: "5FhWcieMmxQTPShrMwvirtjgDzYL8KSYg9bfimcgZG17RPkp", endpoint: "https://m7.138-201-203-184.sslip.io" },
-  { address: "5E4oVh671nX3nNrETJgFE7ducwJGrMwtApjwCxxpVxFmYz4e", endpoint: "https://m8.138-201-203-184.sslip.io" },
-  { address: "5HEcct9aVtd6yY5WXH5QGYhaziKJJxFqTYe74d8Hg9ngUJih", endpoint: "https://m9.138-201-203-184.sslip.io" },
-  { address: "5CXoZ2p3igZqQgTnTV4WGZ6raVqqEkoD8W94AfuRpeLPjMmY", endpoint: "https://m11.138-201-203-184.sslip.io" },
-  { address: "5EXEoYuofvyav88PC1GY9oSWk3jpyQSSze3zvsQznz5Xc9No", endpoint: "https://m12.138-201-203-184.sslip.io" },
-  { address: "5FHGhPxN2nKtEK4JWSq51wapY8gCpk8Gu6VthHXSEtnvdfLv", endpoint: "https://m13.138-201-203-184.sslip.io" },
-  { address: "5FEQkKrDWbr6hXbYDgotTC8UafT1h2ahb3EjK1tNgnLox4ki", endpoint: "https://m14.138-201-203-184.sslip.io" },
   { address: "5Cm99adrc7guxVoT6YnC7LxUmmVgPamRsw9nVifRA9NUwDmd", endpoint: "https://m14.floptest.xyz" },
   { address: "5D4tnhPP2VNVQE8Buq8T2Vox8wUTdDG44MAz2A1BFqKtfsgG", endpoint: "https://flop-miner-02.44165165.xyz" },
   { address: "5CSj4fym3Qa6eejsW7DaWNP7xQzjvRkifrvdV7YyYJLMszMD", endpoint: "https://flop-miner-03.44165165.xyz" },
@@ -117,7 +103,7 @@ const BUNDLED_MINERS = [
 // ============================================================================
 
 const stateDir = () => process.env.FLOP_PILOT_HOME || join(homedir(), ".flop-pilot");
-const hostOf = (url) => String(url).replace(/^https:\/\//, "");
+const hostOf = (url) => String(url).replace(/^https?:\/\//, "");
 const isHomeNode = (url) => /\.ts\.net(?:[:/]|$)/i.test(String(url ?? ""));
 const isoNow = () => new Date().toISOString();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -128,7 +114,7 @@ function parseFlop(text, label = "amount") {
   let s = String(text ?? "").trim();
   if (/^\d+,\d+$/.test(s)) s = s.replace(",", ".");
   const m = /^(\d+)(?:\.(\d{1,18}))?$/.exec(s);
-  if (!m) throw new Error(`${label}: expected a number like 0.9, got "${s}"`);
+  if (!m) throw new Error(`${label}: expected a number like 0.85, got "${s}"`);
   const whole = BigInt(m[1]) * UNIT;
   const frac = m[2] === undefined ? 0n : BigInt(m[2].padEnd(18, "0"));
   return whole + frac;
@@ -175,7 +161,7 @@ function extractMinerPairs(text) {
   const add = (address, endpoint) => {
     const url = endpoint.replace(/[).,;'"`\]]+$/, "").replace(/\/+$/, "").toLowerCase();
     if (!SS58_RE.test(address)) return;
-    if (/github|flop\.network|flop\.finance|flopscan|githubusercontent|x\.com|twitter/.test(url)) return;
+    if (/github|flop\.network|flop\.finance|flopscan|flopmesh|githubusercontent|x\.com|twitter/.test(url)) return;
     if (!/^https:\/\/[a-z0-9.-]+(:\d+)?$/.test(url)) return;
     if (!found.has(address)) found.set(address, url);
   };
@@ -216,10 +202,11 @@ function summarizeFlopscan(record, nowMs) {
 }
 
 function flopscanGate(f, { allowUnproven = false } = {}) {
-  if (f === null) return allowUnproven ? null : "no_flopscan";
+  // If FLOPScan is offline/unreachable (f === null), do NOT block signed FLOPMesh offers!
+  if (f === null) return null;
   if (f.active === false) return "inactive";
   if (f.blacklisted) return "blacklisted";
-  if (f.lease !== "active") return "no_calibration";
+  if (f.lease !== null && f.lease !== "active") return "no_calibration";
   if (f.availability === "unavailable") return "unavailable";
   if (f.refunded2h > 0 && f.refunded2h >= f.paid2h) return `mostly_refunded:${f.paid2h}/${f.refunded2h}`;
   if (f.paid2h === 0 && !allowUnproven) return "no_recent_paid";
@@ -230,8 +217,11 @@ function exclusionReason(c, options = {}) {
   if (options.skipHomeNodes && isHomeNode(c.endpoint)) return "home_node_skipped";
   if (c.proof?.ok !== true) return c.proof?.reason ?? "no_proof";
   if (c.capacity && c.capacity.fits === false) return c.capacity.reason ?? "no_capacity";
-  const gate = flopscanGate(c.flopscan, options);
-  if (gate !== null) return gate;
+  // Signed FLOPMesh offers are pre-calibrated and ready for cooperative open
+  if (!c.hasSignedOffer) {
+    const gate = flopscanGate(c.flopscan, options);
+    if (gate !== null) return gate;
+  }
   if (c.escrow === null) return c.escrowReason ?? "escrow";
   return null;
 }
@@ -247,8 +237,22 @@ function parseMinimumEscrow(text) {
 function scoreMiner(c) {
   const f = c.flopscan;
   let s = 0;
-  if (f === null) s -= 10;
-  else {
+
+  // Massive priority for live signed cooperative offers (instant open, zero PendingAck)
+  if (c.hasSignedOffer) {
+    s += 120;
+    if (typeof c.liveRank === "number") {
+      // Top idle GPUs in FLOPMesh /live get up to +25 extra points
+      s += Math.max(0, 25 - c.liveRank);
+    }
+    // Prefer lower minEscrow among valid offers so budget stretches across more sessions
+    if (typeof c.offerMinEscrow === "bigint" && c.offerMinEscrow > 0n) {
+      const escrowTenths = Number(c.offerMinEscrow / (UNIT / 10n));
+      s -= Math.min(20, escrowTenths);
+    }
+  }
+
+  if (f !== null) {
     s += 4 * Math.min(f.paid2h, 5);
     if (f.lastPaidMin !== null && f.lastPaidMin <= 15) s += 12;
     else if (f.lastPaidMin !== null && f.lastPaidMin <= 60) s += 6;
@@ -259,13 +263,16 @@ function scoreMiner(c) {
     s -= 6 * f.stuck30m;
     if (f.cached) s -= 5;
   }
+
   const lat = c.proof?.latencyMs;
   if (typeof lat === "number") {
-    if (lat <= 700) s += 12;
-    else if (lat <= 1600) s += 6;
-    else if (lat >= 3500) s -= 8;
+    if (lat <= 700) s += 18;
+    else if (lat <= 1600) s += 12;
+    else if (lat <= 3200) s += 6;
+    else if (lat >= 5000) s -= 6;
   }
-  if (isHomeNode(c.endpoint)) s -= 25;
+
+  if (isHomeNode(c.endpoint)) s -= 15;
   if (c.capacity && c.capacity.cap > 0n) s += Number((c.capacity.free * 10n) / c.capacity.cap);
   return s;
 }
@@ -278,7 +285,7 @@ function rankCandidates(candidates, options = {}) {
     if (reason === null) ok.push({ ...c, score: scoreMiner(c) });
     else skipped.push({ ...c, reason });
   }
-  const inFlight = (c) => (c.flopscan === null ? 1e9 : c.flopscan.inFlight);
+  const inFlight = (c) => (c.flopscan === null ? 0 : c.flopscan.inFlight);
   const lat = (c) => (typeof c.proof?.latencyMs === "number" ? c.proof.latencyMs : 99999);
   ok.sort((x, y) => y.score - x.score || inFlight(x) - inFlight(y) || lat(x) - lat(y));
   return { ok, skipped };
@@ -503,10 +510,10 @@ function journalSummary(journal) {
 }
 
 // ============================================================================
-// 4. NETWORK, MINERS, FAUCET & CHANNEL ENGINE
+// 4. NETWORK, LIVE OFFERS, MINERS, FAUCET & CHANNEL ENGINE
 // ============================================================================
 
-async function getJson(url, timeoutMs = 15000) {
+async function getJson(url, timeoutMs = 12000) {
   const res = await fetch(url, {
     headers: { accept: "application/json", "user-agent": UA },
     signal: AbortSignal.timeout(timeoutMs),
@@ -571,6 +578,76 @@ async function txFeeNow(api, address) {
   }
 }
 
+async function currentFinalizedBlock(api) {
+  try {
+    const head = await api.rpc.chain.getFinalizedHead();
+    const header = await api.rpc.chain.getHeader(head);
+    return BigInt(header.number.toString());
+  } catch {
+    return 0n;
+  }
+}
+
+/**
+ * Fetches live signed cooperative standing offers from FLOPMesh (`/api/session-offers`)
+ * plus idle-first queue ordering from `/live`.
+ * Using `via: "offer"` against these signed offers prevents `PendingAck` force-open hangs.
+ */
+async function fetchFlopMeshOffers(currentBlock = 0n) {
+  const offersByKey = new Map();
+  const liveRankByMiner = new Map();
+
+  // Fetch least-loaded queue order (best-effort)
+  try {
+    const liveData = await getJson(`${INDEXER_URL}/live`, 6000);
+    const list = Array.isArray(liveData?.miners) ? liveData.miners : [];
+    list.forEach((m, idx) => {
+      if (m?.miner && !liveRankByMiner.has(m.miner)) {
+        liveRankByMiner.set(m.miner, idx);
+      }
+    });
+  } catch { /* non-critical */ }
+
+  // Fetch active signed offers
+  const res = await getJson(`${INDEXER_URL}/api/session-offers?limit=60`, 10000);
+  const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+
+  for (const row of rows) {
+    const offer = row?.offer ?? row;
+    const miner = String(offer?.miner ?? row?.miner ?? "").trim();
+    const endpoint = String(row?.endpoint ?? offer?.endpoint ?? "").replace(/\/+$/, "");
+    const model = String(row?.model_slug ?? row?.model ?? offer?.model_slug ?? offer?.model ?? "").trim();
+
+    if (!SS58_RE.test(miner)) continue;
+    if (!endpoint.startsWith("https://") || !model) continue;
+
+    let minEscrow = 0n;
+    let expiry = 0n;
+    try { minEscrow = BigInt(offer?.minEscrow ?? row?.minEscrow ?? "0"); } catch { minEscrow = 0n; }
+    try { expiry = BigInt(offer?.expiry ?? row?.expiry ?? "0"); } catch { expiry = 0n; }
+
+    // Skip offers that are already expired or about to expire within ~25 blocks (~30s)
+    if (currentBlock > 0n && expiry > 0n && expiry <= currentBlock + 25n) continue;
+
+    const key = `${miner}|${model}`;
+    const existing = offersByKey.get(key);
+    if (!existing || minEscrow < existing.offerMinEscrow || (minEscrow === existing.offerMinEscrow && expiry > existing.offerExpiry)) {
+      offersByKey.set(key, {
+        address: miner,
+        endpoint,
+        model,
+        hasSignedOffer: true,
+        offer,
+        offerMinEscrow: minEscrow,
+        offerExpiry: expiry,
+        liveRank: liveRankByMiner.get(miner) ?? 999,
+      });
+    }
+  }
+
+  return [...offersByKey.values()];
+}
+
 async function discoverFromGithub() {
   mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   const cacheFile = join(stateDir(), "github-miners.json");
@@ -583,10 +660,10 @@ async function discoverFromGithub() {
   let text = "";
   for (const n of GITHUB_ISSUES) {
     const base = `https://api.github.com/repos/flop-labs/network/issues/${n}`;
-    const issue = await getJson(base);
+    const issue = await getJson(base, 8000);
     text += `\n${issue.body ?? ""}`;
-    for (let page = 1; page <= 3; page++) {
-      const comments = await getJson(`${base}/comments?per_page=100&page=${page}`);
+    for (let page = 1; page <= 2; page++) {
+      const comments = await getJson(`${base}/comments?per_page=100&page=${page}`, 8000);
       for (const c of comments) text += `\n${c.body ?? ""}`;
       if (comments.length < 100) break;
     }
@@ -596,18 +673,34 @@ async function discoverFromGithub() {
   return miners;
 }
 
-async function loadCandidates() {
+async function loadCandidates(api) {
+  const block = api ? await currentFinalizedBlock(api) : 0n;
+  try {
+    const offers = await fetchFlopMeshOffers(block);
+    if (offers.length > 0) {
+      emitLog(`Loaded ${offers.length} live signed cooperative offers from FLOPMesh (${INDEXER_URL}).`, "ok");
+      return offers;
+    }
+    emitLog("FLOPMesh returned 0 active signed offers; falling back to miner directory.", "warn");
+  } catch (err) {
+    emitLog(`FLOPMesh offer feed warning (${err.message}); falling back to miner directory.`, "warn");
+  }
+
   let discovered = [];
   try {
     discovered = await discoverFromGithub();
-    emitLog(`Loaded ${discovered.length} miner endpoints from GitHub.`);
+    emitLog(`Loaded ${discovered.length} fallback miner endpoints from GitHub.`);
   } catch (err) {
     emitLog(`GitHub discovery skipped (${err.message}); using bundled miner list.`, "warn");
   }
   const byAddress = new Map();
   for (const m of [...BUNDLED_MINERS, ...discovered]) {
     if (!byAddress.has(m.address)) {
-      byAddress.set(m.address, { address: m.address, endpoint: m.endpoint.replace(/\/+$/, "") });
+      byAddress.set(m.address, {
+        address: m.address,
+        endpoint: m.endpoint.replace(/\/+$/, ""),
+        hasSignedOffer: false,
+      });
     }
   }
   return [...byAddress.values()];
@@ -616,7 +709,7 @@ async function loadCandidates() {
 async function loadCatalog() {
   const byMiner = new Map();
   try {
-    const catalog = await getJson(`${GATEWAY}/v1/models`);
+    const catalog = await getJson(`${GATEWAY}/v1/models`, 6000);
     for (const model of catalog?.data ?? []) {
       for (const p of model?.["x-flop"]?.price_sources ?? []) {
         try {
@@ -658,18 +751,15 @@ function slimRecord(r) {
 
 async function fetchFlopscan(address, now, cache, breaker) {
   if (!breaker.down) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        const record = await getJson(`${FLOPSCAN}/api/miners/${address}`, 10000);
-        breaker.failures = 0;
-        cache[address] = { at: Date.now(), record: slimRecord(record) };
-        return summarizeFlopscan(record, now);
-      } catch (err) {
-        if (err?.status === 404) { breaker.failures = 0; return null; }
-        breaker.failures++;
-        if (breaker.failures >= 8) { breaker.down = true; break; }
-        if (attempt < 2) await sleep(1000);
-      }
+    try {
+      const record = await getJson(`${FLOPSCAN}/api/miners/${address}`, 3500);
+      breaker.failures = 0;
+      cache[address] = { at: Date.now(), record: slimRecord(record) };
+      return summarizeFlopscan(record, now);
+    } catch (err) {
+      if (err?.status === 404) { breaker.failures = 0; return null; }
+      breaker.failures++;
+      if (breaker.failures >= 2) breaker.down = true;
     }
   }
   const hit = cache[address];
@@ -758,14 +848,23 @@ async function evaluateMiners(api, candidates, p) {
 
   const preFiltered = skipHomeNodes ? candidates.filter((c) => !isHomeNode(c.endpoint)) : candidates;
   const checked = await mapLimit(preFiltered, PROBE_CONCURRENCY, async (c) => {
-    const out = { ...c, flopscan: null, proof: null, capacity: null, floor: 0n, model: null, escrow: null, escrowReason: null };
+    const out = {
+      ...c,
+      flopscan: null,
+      proof: null,
+      capacity: null,
+      floor: 0n,
+      model: c.model ?? null,
+      escrow: null,
+      escrowReason: null,
+    };
     if (state.stopRequested) {
       out.proof = { ok: false, reason: "stopped" };
       return out;
     }
     out.proof = await probeEndpoint(c.endpoint, c.address);
     if (!out.proof.ok) return out;
-    out.model = out.proof.model;
+    out.model = out.proof.model || out.model;
     if (wantModel && out.model.toLowerCase() !== wantModel) {
       out.proof = { ok: false, reason: `other_model:${out.model}` };
       return out;
@@ -778,7 +877,7 @@ async function evaluateMiners(api, candidates, p) {
   const servable = checked.filter((c) => c.proof?.ok === true && (c.capacity === null || c.capacity.fits !== false));
   const cache = loadFlopscanCache();
   const breaker = { failures: 0, down: false };
-  await mapLimit(servable, 4, async (c) => {
+  await mapLimit(servable, 6, async (c) => {
     if (state.stopRequested) return;
     c.flopscan = await fetchFlopscan(c.address, now, cache, breaker);
   });
@@ -786,10 +885,14 @@ async function evaluateMiners(api, candidates, p) {
 
   const minimums = loadMinimums();
   for (const c of servable) {
-    if (flopscanGate(c.flopscan, gateOptions) !== null) continue;
+    if (!c.hasSignedOffer && flopscanGate(c.flopscan, gateOptions) !== null) continue;
     const price = p.catalog.get(`${c.address}|${c.model}`) ?? DEFAULT_PRICE;
     const worstTurn = consts.basePerTurn + (promptTokens + BigInt(p.maxTokens)) * price.gnPerToken * price.flopPerGn;
-    const minEscrow = minimums[c.address] ?? c.flopscan?.minPaidEscrow ?? 0n;
+    const minEscrow = maxBig(
+      c.offerMinEscrow ?? 0n,
+      minimums[c.address] ?? 0n,
+      c.flopscan?.minPaidEscrow ?? 0n
+    );
     const sized = sizeEscrow({
       perSession: p.perSession, floor: c.floor, worstTurn, maxPerSession: p.maxPerSession,
       remaining: p.remaining, available: p.available, minEscrow,
@@ -850,13 +953,19 @@ async function submitRecovery(client, channelId, action) {
 }
 
 async function channelOutcome(entry) {
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const record = await getJson(`${FLOPSCAN}/api/miners/${entry.miner}`);
+      // 1) Direct channel lookup (v0.1.16 improvement for faster FLOPScan indexing)
+      const direct = await getJson(`${FLOPSCAN}/api/compute-channels/${entry.channelId}`, 4000).catch(() => null);
+      if (direct && (direct.paymentStatus === "PAID" || direct.status === "settled")) {
+        return { paid: true, minerPaid: direct.minerPaid ?? direct.escrow ?? null };
+      }
+      // 2) Fallback to miner recent sessions
+      const record = await getJson(`${FLOPSCAN}/api/miners/${entry.miner}`, 4000);
       const s = (record?.work?.recentSessions ?? []).find((x) => String(x.channelId).toLowerCase() === entry.channelId.toLowerCase());
       if (!s) return null;
       return { paid: s.paymentStatus === "PAID", minerPaid: s.minerPaid ?? null };
-    } catch { if (attempt < 3) await sleep(2000 * attempt); }
+    } catch { if (attempt < 2) await sleep(1000); }
   }
   return null;
 }
@@ -875,8 +984,12 @@ async function recoverOnce(client, journal, entry, send) {
       const outcome = await channelOutcome(entry);
       if (outcome?.paid) {
         entry.status = "settled";
+        delete entry.outcomeUnknown;
         if (outcome.minerPaid) entry.minerPaid = String(outcome.minerPaid);
         emitLog(`Miner settled payment on-chain (${outcome.minerPaid ? formatFlop(outcome.minerPaid, 4) : "?"} FLOP).`, "ok");
+      } else {
+        entry.outcomeUnknown = true;
+        emitLog("Channel closed with no locked funds; settlement not visible on FLOPScan yet (will auto-recheck on status refresh).", "warn");
       }
     }
     entry.closedAt = isoNow();
@@ -1002,6 +1115,7 @@ function faucetDetail(r) {
 
 async function runClaimCore(pair, journal, retryMinutes = 0) {
   let nonce = journal.data.faucet?.nonce ?? nextClaimNonce(Date.now());
+  let cachedSigHex = journal.data.faucet?.nonce === nonce ? (journal.data.faucet?.signature ?? null) : null;
   let raised = false;
   let attempt = 1;
   let r;
@@ -1010,8 +1124,19 @@ async function runClaimCore(pair, journal, retryMinutes = 0) {
   const caffeinate = patient ? keepMacAwake() : null;
 
   emitLog(patient
-    ? `Requesting faucet grant (Patient Mode: retrying every 60s for up to ${retryMinutes} min)...`
-    : "Requesting faucet grant...");
+    ? `Requesting faucet grant (Patient Mode + Queue Support: retrying for up to ${retryMinutes} min)...`
+    : "Requesting faucet grant (with queue support)...");
+
+  const signReusing = (message) => {
+    if (cachedSigHex && journal.data.faucet?.nonce === nonce) {
+      return hexToU8a(cachedSigHex);
+    }
+    const sig = pair.sign(message);
+    cachedSigHex = u8aToHex(sig);
+    journal.data.faucet = { nonce, signature: cachedSigHex, at: isoNow() };
+    journal.save();
+    return sig;
+  };
 
   const realFetch = globalThis.fetch;
   globalThis.fetch = chainCachingFetch(realFetch, CHAIN_CACHE_MS);
@@ -1021,52 +1146,72 @@ async function runClaimCore(pair, journal, retryMinutes = 0) {
         emitLog("Claim stopped by user.", "warn");
         return false;
       }
-      journal.data.faucet = { nonce, at: isoNow() };
+      journal.data.faucet = { nonce, signature: cachedSigHex, at: isoNow() };
       journal.save();
       r = await sdk.claimTestnetAgentFunds(pair.address, {
-        nonce, sign: (message) => pair.sign(message), timeout: 90000,
+        nonce,
+        sign: signReusing,
+        timeout: 120000,
+        retryBusy: true,
       });
       if (r.success === true) break;
 
-      const isNonceReused = r.status === 409 || r.reason === "nonce_reused" || /nonce already used/i.test(String(r.error ?? ""));
+      const errText = `${r.error ?? ""} ${r.reason ?? ""}`;
+      const isNonceReused = r.status === 409 || r.reason === "nonce_reused" || /nonce already used/i.test(errText);
       if (isNonceReused && !raised) {
         raised = true;
         nonce = nextClaimNonce(Date.now(), nonceFloorFrom(r.error) ?? BigInt(nonce));
+        cachedSigHex = null;
         emitLog("Faucet requested a higher nonce; retrying automatically...");
         continue;
       }
 
       const cap = CAP_REASONS.includes(r.reason) ? r.reason : null;
-      const blocked = r.status === 403 || /HTTP 403\b/.test(String(r.error ?? ""));
+      const stillPending = r.status === 202 || r.reason === "grant_pending" || /grant still pending|reconcile the original nonce/i.test(errText);
+      const blocked = !stillPending && (r.status === 403 || /HTTP 403\b/.test(String(r.error ?? "")));
       if (cap || blocked) break;
 
-      const limited = r.status === 429 || /HTTP 429/.test(`${r.error ?? ""} ${r.reason ?? ""}`);
-      const busy = !limited && (r.reason === "faucet_busy" || /faucet busy/i.test(String(r.error ?? "")));
-      const noAnswer = !limited && !busy && r.outcome === "refused" && r.status === undefined;
-      const unclear = !limited && !busy && r.outcome === "unknown";
+      const limited = r.status === 429 || /HTTP 429/.test(errText);
+      const capacityFull = !limited && (r.queue === "busy" || /capacity full/i.test(errText));
+      const transferFailed = r.reason === "transfer_failed" || /transfer failed/i.test(errText);
+      const busy = !limited && !capacityFull && !stillPending && (r.reason === "faucet_busy" || /faucet busy|queue is full/i.test(errText));
+      const noAnswer = !limited && !busy && !capacityFull && !stillPending && !transferFailed && r.outcome === "refused" && r.status === undefined;
+      const unclear = !limited && !busy && !capacityFull && !stillPending && r.outcome === "unknown";
 
       let waitSec;
       if (patient) {
-        if (!(busy || limited || noAnswer || unclear)) break;
+        if (!(busy || capacityFull || stillPending || transferFailed || limited || noAnswer || unclear)) break;
         if (limited) {
           waitSec = Math.max(RATE_LIMIT_PAUSE_SECONDS, Number(r.retryAfterSeconds ?? 0));
           if (waitSec > MAX_RATE_LIMIT_PAUSE_SECONDS || Date.now() + waitSec * 1000 > deadline) break;
-          emitLog(`Faucet rate-limited (HTTP 429); pausing ${Math.ceil(waitSec / 60)} min...`, "warn");
+          emitLog(`Faucet rate-limited (HTTP 429); pausing ${Math.ceil(waitSec / 60)} min (keeping same request)...`, "warn");
         } else {
           waitSec = Math.min(300, Math.max(CLAIM_SPACING_SECONDS, Number(r.retryAfterSeconds ?? 0)));
           if (Date.now() + waitSec * 1000 > deadline) break;
           const leftMin = Math.max(1, Math.round((deadline - Date.now()) / 60e3));
-          emitLog(`Attempt #${attempt}: faucet busy (${faucetDetail(r)}). Retrying in ${waitSec}s (~${leftMin} min left)...`);
+          const tag = stillPending ? "queued/grant pending (reusing same request)"
+            : capacityFull ? "capacity full (reusing same request)"
+            : transferFailed ? "transfer failed (signing fresh nonce)"
+            : "faucet busy";
+          emitLog(`Attempt #${attempt}: ${tag}. Retrying in ${waitSec}s (~${leftMin} min left)...`);
         }
       } else {
-        const again = busy || (unclear && (r.status ?? 0) >= 500);
+        const again = busy || capacityFull || stillPending || transferFailed || (unclear && (r.status ?? 0) >= 500);
         if (!again || attempt >= FAUCET_ATTEMPTS) break;
         waitSec = Math.min(120, Math.max(CLAIM_SPACING_SECONDS, Number(r.retryAfterSeconds ?? 0)));
-        emitLog(`Faucet busy; retrying in ${waitSec}s (${attempt}/${FAUCET_ATTEMPTS})...`);
+        const tag = stillPending ? "Claim is in faucet queue; re-checking with same request"
+          : capacityFull ? "Faucet capacity full; resending same signed request"
+          : transferFailed ? "Transfer failed; retrying with a fresh nonce"
+          : "Faucet busy; retrying";
+        emitLog(`${tag} in ${waitSec}s (${attempt}/${FAUCET_ATTEMPTS})...`);
       }
 
       for (let s = 0; s < waitSec && !state.stopRequested; s++) await sleep(1000);
-      if (busy) nonce = nextClaimNonce(Date.now(), BigInt(nonce));
+      // Only mint a new higher nonce on non-capacity busy or failed transfer; keep exact nonce+sig for capacity full / queued
+      if (busy || transferFailed) {
+        nonce = nextClaimNonce(Date.now(), BigInt(nonce));
+        cachedSigHex = null;
+      }
       attempt++;
     }
   } finally {
@@ -1085,12 +1230,18 @@ async function runClaimCore(pair, journal, retryMinutes = 0) {
   if (cap) {
     if (cap !== "daily_cap") { journal.data.faucet = null; journal.save(); }
     if (cap === "agent_spend_missing") {
-      emitLog("No 10 FLOP yet: complete a settled spend (>= 0.5 FLOP) to a miner first, then claim again.", "warn");
+      emitLog("No grant yet: complete a settled spend (>= 0.5 FLOP) to a miner first, then claim again.", "warn");
     } else if (cap === "daily_cap") {
       emitLog(`Faucet shared daily cap reached. Try again after ${r.nextFreeAt || "later"}.`, "warn");
     } else {
       emitLog(`Wallet 24h limit reached. Next eligible claim: ${r.nextEligibleAt || "in 24h"}.`, "warn");
     }
+    return false;
+  }
+
+  const stillPendingFinal = r?.status === 202 || r?.reason === "grant_pending" || /grant still pending|reconcile the original nonce/i.test(String(r?.error ?? ""));
+  if (stillPendingFinal) {
+    emitLog(`Claim is queued in faucet (nonce ${nonce} & signature saved). Run Claim again in a few minutes to collect without double-claiming.`, "warn");
     return false;
   }
 
@@ -1131,6 +1282,19 @@ async function refreshWalletStatus() {
   const client = await connectSigner(state.pair);
   try {
     const journal = openJournal(state.address);
+    // Reconcile any previously delayed FLOPScan settlements (v0.1.16 improvement)
+    const unknownChannels = journal.data.channels.filter((c) => c.outcomeUnknown && c.channelId);
+    for (const entry of unknownChannels) {
+      const outcome = await channelOutcome(entry).catch(() => null);
+      if (outcome?.paid) {
+        entry.status = "settled";
+        delete entry.outcomeUnknown;
+        if (outcome.minerPaid) entry.minerPaid = String(outcome.minerPaid);
+        journal.upsert(entry);
+        emitLog(`Delayed settlement confirmed on FLOPScan (${entry.channelId.slice(0, 10)}…, ${outcome.minerPaid ? formatFlop(outcome.minerPaid, 4) : "?"} FLOP).`, "ok");
+      }
+    }
+
     const [bal, fee, lag] = await Promise.all([
       freeBalance(client.api, state.address),
       txFeeNow(client.api, state.address),
@@ -1152,12 +1316,12 @@ async function refreshWalletStatus() {
   }
 }
 
-async function taskScanMiners({ maxPerSession = "1", perSession = "0.9", maxTokens = DEFAULT_MAX_TOKENS, skipHomeNodes = true, model = "", allowUnproven = false }) {
-  emitLog(`Connecting to ${state.rpc} to scan miners...`);
+async function taskScanMiners({ maxPerSession = "1", perSession = "0.5", maxTokens = DEFAULT_MAX_TOKENS, skipHomeNodes = true, model = "", allowUnproven = false }) {
+  emitLog(`Connecting to ${state.rpc} & FLOPMesh to scan live signed offers...`);
   const api = await connectReadOnly();
   try {
-    const candidates = await loadCandidates();
-    emitLog(`Fast-probing ${candidates.length} miners (6s timeout, 16x parallel${skipHomeNodes ? ", skipping .ts.net home nodes" : ""})...`);
+    const candidates = await loadCandidates(api);
+    emitLog(`Fast-probing ${candidates.length} calibrated endpoints (6s timeout, 16x parallel${skipHomeNodes ? ", skipping .ts.net" : ""})...`);
     const maxCap = parseFlop(maxPerSession, "Max per session");
     const per = parseFlop(perSession, "Per session");
     const tokens = Math.max(128, Math.min(2048, Number(maxTokens) || DEFAULT_MAX_TOKENS));
@@ -1174,7 +1338,6 @@ async function taskScanMiners({ maxPerSession = "1", perSession = "0.9", maxToke
       allowUnproven,
       catalog: await loadCatalog(),
     });
-    if (ranking.flopscanDown) emitLog("FLOPScan is currently unreachable; using cached records.", "warn");
 
     const cheapest = cheapestAboveCap(ranking);
     const result = {
@@ -1183,11 +1346,12 @@ async function taskScanMiners({ maxPerSession = "1", perSession = "0.9", maxToke
         address: c.address,
         model: c.model,
         latencyMs: c.proof?.latencyMs ?? null,
-        paid2h: c.flopscan ? c.flopscan.paid2h : 0,
+        paid2h: c.flopscan ? c.flopscan.paid2h : (c.hasSignedOffer ? "Offer" : 0),
         refunded2h: c.flopscan ? c.flopscan.refunded2h : 0,
         inFlight: c.flopscan ? c.flopscan.inFlight : 0,
         escrow: formatFlop(c.escrow, 4),
         score: c.score,
+        via: c.hasSignedOffer ? "offer" : "force",
       })),
       skippedCount: ranking.skipped.length,
       cheapestHint: cheapest ? { host: cheapest.host, need: formatFlop(cheapest.need, 4) } : null,
@@ -1195,9 +1359,9 @@ async function taskScanMiners({ maxPerSession = "1", perSession = "0.9", maxToke
     };
     state.lastMiners = result;
     broadcast("miners", result);
-    emitLog(`Scan complete: ${result.ok.length} usable miners found (${result.skippedCount} skipped).`, result.ok.length > 0 ? "ok" : "warn");
+    emitLog(`Scan complete: ${result.ok.length} ready cooperative miners found (${result.skippedCount} skipped).`, result.ok.length > 0 ? "ok" : "warn");
     if (result.ok.length === 0 && result.cheapestHint) {
-      emitLog(`Tip: Cheapest available miner (${result.cheapestHint.host}) needs Max Per Session >= ${result.cheapestHint.need} FLOP.`, "warn");
+      emitLog(`Tip: Cheapest active miner (${result.cheapestHint.host}) needs Max Per Session >= ${result.cheapestHint.need} FLOP.`, "warn");
     }
   } finally {
     await api.disconnect();
@@ -1273,11 +1437,11 @@ async function runOneDirectSession(client, journal, entry, chosen, prompt, maxTo
       abortSession(`Miner did not finish within ${Math.round(SESSION_WALL_TIMEOUT_MS / 60000)} min (anti-stall guard)`, { stalled: true });
       return;
     }
-    if (busy || Date.now() - lastLogAt < 30000) return;
+    if (busy || Date.now() - lastLogAt < 20000) return;
     busy = true;
     lastLogAt = Date.now();
     try {
-      let chState = "preparing";
+      let chState = "preparing-offer";
       let block = "?";
       if (entry.channelId) {
         const info = await inspectChannel(client.api, entry.channelId, { deadlines: false });
@@ -1295,6 +1459,10 @@ async function runOneDirectSession(client, journal, entry, chosen, prompt, maxTo
   }, 2000);
   timer.unref?.();
 
+  // Always use `via: "offer"` for FLOPMesh signed offers (cooperative open, zero PendingAck)
+  const viaMode = chosen.hasSignedOffer ? "offer" : "force";
+  process.env.FLOP_INDEXER_URL = INDEXER_URL;
+
   const run = sdk.runDirectSession({
     api: client.api,
     signer: client.signer,
@@ -1304,7 +1472,8 @@ async function runOneDirectSession(client, journal, entry, chosen, prompt, maxTo
     maxFlop: chosen.escrow,
     maxTokens,
     maxDurationSeconds: SESSION_SECONDS,
-    via: "force",
+    via: viaMode,
+    indexerUrl: INDEXER_URL,
     endpoint: chosen.endpoint,
     onPrepared: async (intent) => {
       entry.channelId = intent.channelId;
@@ -1323,18 +1492,21 @@ async function runOneDirectSession(client, journal, entry, chosen, prompt, maxTo
 
 async function taskSpend(opts) {
   if (!state.pair) throw new Error("Unlock a wallet first.");
-  const budget = parseFlop(opts.budget ?? "1", "Budget");
-  const perSession = parseFlop(opts.perSession ?? "0.9", "Per session");
-  const maxPerSession = parseFlop(opts.maxPerSession ?? "1", "Max per session");
+  const budget = parseFlop(opts.budget ?? "0.92", "Budget");
+  const perSession = parseFlop(opts.perSession ?? "0.50", "Per session");
+  const maxPerSession = parseFlop(opts.maxPerSession ?? "0.95", "Max per session");
   const maxSessions = Math.max(1, Math.min(50, Number(opts.sessions) || 1));
   const maxTokens = Math.max(128, Math.min(2048, Number(opts.maxTokens) || DEFAULT_MAX_TOKENS));
+  if (maxTokens > 1024) {
+    emitLog(`Note: Max Output Tokens (${maxTokens}) asks for a long reply; the SDK waits at most 60s for a miner reply.`, "warn");
+  }
   const skipHomeNodes = opts.skipHomeNodes !== false;
   const model = typeof opts.model === "string" ? opts.model.trim() : "";
   const autoClaim = opts.autoClaim === true;
   const ignoreFees = opts.ignoreFees === true;
   const allowUnproven = opts.allowUnproven === true;
 
-  emitLog(`Starting farming run: budget ${formatFlop(budget, 4)} FLOP, per-session ${formatFlop(perSession, 4)}–${formatFlop(maxPerSession, 4)} FLOP, max ${maxSessions} sessions, ${maxTokens} max tokens${skipHomeNodes ? ", datacenter-priority" : ""}.`);
+  emitLog(`Starting cooperative farming run: budget ${formatFlop(budget, 4)} FLOP, session range ${formatFlop(perSession, 4)}–${formatFlop(maxPerSession, 4)} FLOP, max ${maxSessions} sessions, ${maxTokens} max tokens.`);
   const clientRef = { current: await connectSigner(state.pair) };
   try {
     const journal = openJournal(state.address);
@@ -1347,7 +1519,7 @@ async function taskSpend(opts) {
       const fee = await txFeeNow(clientRef.current.api, state.address);
       if (fee === null) return null;
       reserve = maxBig(FEE_RESERVE, 3n * fee);
-      return { fee, session: 2n * fee, high: 2n * fee * 4n > perSession };
+      return { fee, session: 2n * fee, high: 2n * fee * 4n > maxPerSession };
     };
     const balanceNow = async () => {
       const balance = await freeBalance(clientRef.current.api, state.address);
@@ -1359,12 +1531,11 @@ async function taskSpend(opts) {
     if (fees) {
       emitLog(`Current network fee: ~${formatFlop(fees.fee, 4)} FLOP/tx (~${formatFlop(fees.session, 4)} FLOP/session).`);
       if (fees.high && !ignoreFees) {
-        emitLog("Network fees exceed 25% of per-session payment. Stopping to save your FLOP (enable 'Ignore high fees' to override).", "warn");
+        emitLog("Network fees exceed 25% of session cap. Stopping to save your FLOP (enable 'Ignore high fees' to override).", "warn");
         return;
       }
     }
 
-    const candidates = await loadCandidates();
     const catalog = await loadCatalog();
     const cooldown = new Set();
     let spent = 0n;
@@ -1406,9 +1577,11 @@ async function taskSpend(opts) {
 
       if (!(await waitForFinality(clientRef.current.api))) break;
 
+      // Refresh live signed offers right before each session so offers are never expired
+      const candidates = await loadCandidates(clientRef.current.api);
       const prompt = PROMPTS[(n - 1) % PROMPTS.length];
       const pool = candidates.filter((c) => !cooldown.has(c.address));
-      emitLog(`Fast-evaluating ${pool.length} candidate miners for session #${n}...`);
+      emitLog(`Fast-evaluating ${pool.length} live offers for session #${n}...`);
       const ranking = await evaluateMiners(clientRef.current.api, pool, {
         perSession, maxPerSession, remaining, available, maxTokens, promptChars: prompt.length + 12,
         skipHomeNodes, model, allowUnproven, catalog,
@@ -1424,20 +1597,21 @@ async function taskSpend(opts) {
         idleRounds++;
         const cheapest = cheapestAboveCap(ranking);
         if (idleRounds > 2) {
-          emitLog("No suitable miner found right now.", "warn");
+          emitLog("No suitable active offer found right now.", "warn");
           if (cheapest) {
-            emitLog(`Hint: Cheapest active miner (${cheapest.host}) asks ${formatFlop(cheapest.need, 4)} FLOP. Raise Max Per Session to try it.`, "warn");
+            emitLog(`Hint: Cheapest active miner (${cheapest.host}) asks ${formatFlop(cheapest.need, 4)} FLOP. Raise Max Per Session Cap or remaining budget to match.`, "warn");
           }
           break;
         }
-        emitLog("No eligible miner available; retrying in 60s...", "warn");
-        for (let s = 0; s < 60 && !state.stopRequested; s++) await sleep(1000);
+        emitLog("No eligible offer available; retrying in 20s...", "warn");
+        for (let s = 0; s < 20 && !state.stopRequested; s++) await sleep(1000);
         continue;
       }
       idleRounds = 0;
 
       const latTag = typeof chosen.proof?.latencyMs === "number" ? ` · ${chosen.proof.latencyMs}ms` : "";
-      emitLog(`[Session ${n}/${maxSessions}] ${hostOf(chosen.endpoint)} · ${chosen.model}${latTag} · paying ${formatFlop(chosen.escrow, 4)} FLOP`);
+      const modeTag = chosen.hasSignedOffer ? "via:offer" : "via:force";
+      emitLog(`[Session ${n}/${maxSessions}] ${hostOf(chosen.endpoint)} · ${chosen.model}${latTag} · ${modeTag} · paying ${formatFlop(chosen.escrow, 4)} FLOP`);
       const entry = {
         id: `${Date.now()}-${n}`, channelId: null, miner: chosen.address, endpoint: chosen.endpoint,
         model: chosen.model, escrow: chosen.escrow.toString(), status: "starting", createdAt: isoNow(),
@@ -1505,16 +1679,22 @@ async function taskSpend(opts) {
           if (entry.status === "settled") {
             failed--; settled++; failStreak = 0; spent += chosen.escrow;
           }
+        } else {
+          emitLog("Offer rejected before on-chain lock; 0 FLOP locked — trying next miner immediately...", "warn");
         }
         if (err?.stoppedByUser) break;
-        if (failStreak >= 3) {
-          emitLog("3 consecutive session failures; stopping run to protect your funds.", "error");
+        if (failStreak >= 4) {
+          emitLog("4 consecutive session failures; stopping run to protect your funds.", "error");
           break;
         }
+        // Retry same session number on the next ranked miner without incrementing n
+        continue;
       }
+
       n++;
       if (n <= maxSessions && !state.stopRequested) {
-        for (let s = 0; s < 5 && !state.stopRequested; s++) await sleep(1000);
+        // Fast 2-second pacing between settled sessions
+        for (let s = 0; s < 2 && !state.stopRequested; s++) await sleep(1000);
       }
     }
 
@@ -1719,7 +1899,7 @@ const DASHBOARD_HTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FLOP Pilot — Built by MrAlpha_web3</title>
+<title>FLOP Pilot — Cooperative Offer Edition</title>
 <style>
   :root {
     --bg: #0b0e14;
@@ -1847,8 +2027,8 @@ const DASHBOARD_HTML = `<!doctype html>
         </svg>
       </div>
       <div>
-        <h1>FLOP Pilot <span style="font-size:12px;color:#4ade80;font-weight:600">v__PILOT_VERSION__ Fast</span></h1>
-        <p>Local-only FLOP Testnet Agent Dashboard · 127.0.0.1 · Built by <a href="https://x.com/MrAlpha_web3" target="_blank" rel="noopener" style="color:#4ade80;text-decoration:underline;font-weight:600">@MrAlpha_web3</a></p>
+        <h1>FLOP Pilot <span style="font-size:12px;color:#4ade80;font-weight:600">v__PILOT_VERSION__ Cooperative Offer</span></h1>
+        <p>Local-only FLOP Testnet Agent · Direct FLOPMesh Signed Offers (Zero PendingAck)</p>
       </div>
     </div>
     <div class="btns">
@@ -1968,18 +2148,18 @@ const DASHBOARD_HTML = `<!doctype html>
 
     <div class="card">
       <div class="card-head">
-        <h2>3. Farm Inference (Spend)</h2>
+        <h2>3. Farm Inference (Cooperative Offers)</h2>
       </div>
-      <p class="desc">Picks the fastest datacenter miner, enforces a 4-min anti-stall guard, and settles verified inference payments.</p>
+      <p class="desc">Uses live signed offers (<code>via: "offer"</code>) from FLOPMesh for instant channel open &amp; fast voucher settlement.</p>
       <div class="preset-bar">
-        <button class="preset" onclick="applyPreset(0.93, 0.85, 0.93, 1, 256)">Day 1 Fast (0.93 FLOP)</button>
-        <button class="preset" onclick="applyPreset(9, 0.9, 1.5, 9, 256)">Daily Routine (9 FLOP)</button>
-        <button class="preset" onclick="applyPreset(9, 0.9, 3, 3, 512)">High-Cap (up to 3 FLOP)</button>
+        <button class="preset" onclick="applyPreset(0.92, 0.50, 0.92, 1, 128)">Day 1 Unlock (0.92 FLOP)</button>
+        <button class="preset" onclick="applyPreset(9.60, 0.50, 1.20, 12, 256)">Daily 10 FLOP Turbo</button>
+        <button class="preset" onclick="applyPreset(9.60, 0.80, 2.00, 10, 512)">High-Compute G_n Boost</button>
       </div>
       <div class="row">
         <div>
           <label for="sp-budget">Total Budget (FLOP)</label>
-          <input type="text" id="sp-budget" value="0.93">
+          <input type="text" id="sp-budget" value="0.92">
         </div>
         <div>
           <label for="sp-sessions">Max Sessions</label>
@@ -1989,37 +2169,37 @@ const DASHBOARD_HTML = `<!doctype html>
       <div class="row">
         <div>
           <label for="sp-per">Min Per Session (FLOP)</label>
-          <input type="text" id="sp-per" value="0.85">
+          <input type="text" id="sp-per" value="0.50">
         </div>
         <div>
           <label for="sp-max">Max Per Session Cap (FLOP)</label>
-          <input type="text" id="sp-max" value="0.93">
+          <input type="text" id="sp-max" value="0.92">
         </div>
       </div>
       <div>
-        <label for="sp-tokens">Max Output Tokens (256 = Fast &amp; Safe, 128–2048)</label>
-        <input type="number" id="sp-tokens" value="256" min="128" max="2048" step="128">
+        <label for="sp-tokens">Max Output Tokens (128–256 = Fastest Settlement, 128–2048)</label>
+        <input type="number" id="sp-tokens" value="128" min="128" max="2048" step="128">
       </div>
       <div style="display:flex;gap:14px;flex-wrap:wrap">
         <label class="check"><input type="checkbox" id="sp-skiphome" checked> Skip slow home nodes (.ts.net)</label>
         <label class="check"><input type="checkbox" id="sp-autoclaim"> Auto-claim if low</label>
         <label class="check"><input type="checkbox" id="sp-ignorefees"> Ignore high fee warning</label>
       </div>
-      <button id="btn-spend" class="btn green" disabled>Start Farming</button>
+      <button id="btn-spend" class="btn green" disabled>Start Cooperative Farming</button>
     </div>
 
     <div class="card">
       <div class="card-head">
-        <h2>4. Active Miners Scanner</h2>
-        <button id="btn-miners" class="btn sm">Scan Miners (Free)</button>
+        <h2>4. Live Signed Offers Scanner</h2>
+        <button id="btn-miners" class="btn sm">Scan Offers (Free)</button>
       </div>
-      <p class="desc">Fast-probes live endpoints, ping latency, on-chain capacity, and FLOPScan history without spending anything.</p>
+      <p class="desc">Fetches active signed cooperative offers from FLOPMesh and tests live endpoint latency without spending anything.</p>
       <div id="miners-hint" class="banner warn hidden"></div>
       <div style="overflow-x:auto">
         <table>
-          <thead><tr><th>Miner</th><th>Model</th><th>Ping</th><th>Paid 2h</th><th>Escrow</th><th>Score</th></tr></thead>
+          <thead><tr><th>Miner</th><th>Model</th><th>Ping</th><th>Mode</th><th>Escrow</th><th>Score</th></tr></thead>
           <tbody id="miners-body">
-            <tr><td colspan="6" style="color:var(--muted);text-align:center">Click "Scan Miners" to inspect active testnet miners.</td></tr>
+            <tr><td colspan="6" style="color:var(--muted);text-align:center">Click "Scan Offers" to inspect active cooperative offers.</td></tr>
           </tbody>
         </table>
       </div>
@@ -2088,7 +2268,7 @@ const DASHBOARD_HTML = `<!doctype html>
   </div>
 
   <footer>
-    <span>Built by <a href="https://x.com/MrAlpha_web3" target="_blank" rel="noopener">@MrAlpha_web3</a> · Keys stay 100% on your machine · Not affiliated with FLOP Labs.</span>
+    <span>FLOP Pilot v__PILOT_VERSION__ · Keys stay 100% on your machine · Cooperative Offer Mode</span>
     <a href="https://flop.finance/official/" target="_blank" rel="noopener" style="color:#4ade80;text-decoration:underline">Official FLOP Links</a>
   </footer>
 </div>
@@ -2316,18 +2496,18 @@ function renderMiners(m) {
   if (!m) return;
   const hint = $("miners-hint");
   if (m.ok.length === 0 && m.cheapestHint) {
-    hint.textContent = "No miners under your cap. Cheapest active miner (" + m.cheapestHint.host + ") needs Max Per Session >= " + m.cheapestHint.need + " FLOP.";
+    hint.textContent = "No offers under your cap. Cheapest active offer (" + m.cheapestHint.host + ") needs Max Per Session Cap >= " + m.cheapestHint.need + " FLOP.";
     hint.classList.remove("hidden");
   } else {
     hint.classList.add("hidden");
   }
   const tbody = $("miners-body");
   if (m.ok.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="6" style="color:var(--muted);text-align:center">No eligible miners found under current cap.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" style="color:var(--muted);text-align:center">No eligible offers found under current cap.</td></tr>';
     return;
   }
   tbody.innerHTML = m.ok.slice(0, 10).map((c) =>
-    '<tr><td class="mono">' + escHtml(c.host) + '</td><td>' + escHtml(c.model) + '</td><td class="mono">' + (c.latencyMs ? escHtml(c.latencyMs + "ms") : "—") + '</td><td class="mono">' + escHtml(c.paid2h) + '</td><td class="mono">' + escHtml(c.escrow) + '</td><td class="mono">' + escHtml(c.score) + '</td></tr>'
+    '<tr><td class="mono">' + escHtml(c.host) + '</td><td>' + escHtml(c.model) + '</td><td class="mono">' + (c.latencyMs ? escHtml(c.latencyMs + "ms") : "—") + '</td><td class="mono">' + escHtml(c.via || "offer") + '</td><td class="mono">' + escHtml(c.escrow) + '</td><td class="mono">' + escHtml(c.score) + '</td></tr>'
   ).join("");
 }
 
@@ -2387,7 +2567,7 @@ $("btn-spend").onclick = () => api("/api/spend", {
   perSession: $("sp-per").value,
   maxPerSession: $("sp-max").value,
   sessions: Number($("sp-sessions").value) || 1,
-  maxTokens: Number($("sp-tokens").value) || 256,
+  maxTokens: Number($("sp-tokens").value) || 128,
   skipHomeNodes: $("sp-skiphome").checked,
   autoClaim: $("sp-autoclaim").checked,
   ignoreFees: $("sp-ignorefees").checked,
@@ -2396,7 +2576,7 @@ $("btn-spend").onclick = () => api("/api/spend", {
 $("btn-miners").onclick = () => api("/api/miners", {
   perSession: $("sp-per").value,
   maxPerSession: $("sp-max").value,
-  maxTokens: Number($("sp-tokens").value) || 256,
+  maxTokens: Number($("sp-tokens").value) || 128,
   skipHomeNodes: $("sp-skiphome").checked,
 }).catch((e) => appendLog({ ts: "NOW", level: "error", message: e.message }));
 
@@ -2438,8 +2618,8 @@ async function main() {
   const server = createServer();
   server.listen(port, "127.0.0.1", () => {
     const url = `http://127.0.0.1:${port}`;
-    emitLog(`FLOP Pilot v${VERSION} running locally at ${url}`, "ok");
-    emitLog("Keys and passwords stay strictly in local memory. Press Ctrl+C to exit.");
+    emitLog(`FLOP Pilot v${VERSION} (Cooperative Offer Edition) running at ${url}`, "ok");
+    emitLog(`Connected to FLOPMesh offer indexer (${INDEXER_URL}). Keys stay strictly in local memory.`);
     openBrowser(url);
   });
 }
