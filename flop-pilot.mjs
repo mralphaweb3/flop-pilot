@@ -1,12 +1,19 @@
 #!/usr/bin/env node
 /**
- * FLOP Pilot (v1.1.1) — Local Web Dashboard & Automated Agent for FLOP Testnet.
+ * FLOP Pilot (v1.3.0 — Fast & Anti-Stall) — Local Web Dashboard & Automated Agent for FLOP Testnet.
  * Built by @MrAlpha_web3 (https://x.com/MrAlpha_web3)
  *
  * Based on Kriptolia FLOP Agent (MIT License, Copyright (c) 2026 KriptoliaTR).
  * Combines the official @flop-labs/sdk (0.16.0 / runtime 1014049) inference engine,
  * built-in Ed25519 DID & Polkadot v3 keystore creation/loading, and a clean local
  * browser dashboard bound strictly to 127.0.0.1.
+ *
+ * v1.3.0 Speed & Reliability Upgrades:
+ * - Fast Miner Scan: 6s probe timeout + 16x parallel probing (cuts scan from ~4m to ~20-30s).
+ * - Latency-Aware Ranking + Skip Home/Tailscale (.ts.net) nodes by default.
+ * - Anti-Stall Guard: 4-minute wall-clock timeout per session + instant Stop Task support.
+ * - Auto-Reconnect WebSocket during recovery (fixes "WebSocket is not connected" loop).
+ * - Fast default output cap (256 tokens) so sessions settle in 15–60s without hanging.
  *
  * Security:
  * - Binds ONLY to 127.0.0.1 with a per-session CSRF token.
@@ -17,7 +24,7 @@
  * Quick Start:
  *   npm init -y && npm pkg set type=module
  *   npm install @flop-labs/sdk@0.16.0 @polkadot/api@^17.0.2 @polkadot/keyring@^14.0.3 @polkadot/util@^14.0.3 @polkadot/util-crypto@^14.0.3
- *   node flop-pilot.mjs
+ *   node --dns-result-order=ipv4first flop-pilot.mjs
  */
 
 import http from "node:http";
@@ -35,8 +42,11 @@ import * as sdk from "@flop-labs/sdk";
 // 1. CONSTANTS & DEFAULT BUNDLED MINERS
 // ============================================================================
 
-const VERSION = "1.2.0";
-const DEFAULT_MAX_TOKENS = 1024;
+const VERSION = "1.3.0";
+const DEFAULT_MAX_TOKENS = 256;
+const PROBE_TIMEOUT_MS = 6000;
+const PROBE_CONCURRENCY = 16;
+const SESSION_WALL_TIMEOUT_MS = 4 * 60e3; // 4 minutes max before auto-aborting a stuck miner
 const UNIT = 10n ** 18n;
 const TESTNET_GENESIS = "0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800";
 const RPC_DEFAULT = process.env.FLOP_RPC || "wss://testnet.flop.network";
@@ -67,17 +77,14 @@ const CAP_REASONS = ["agent_daily_cap", "daily_cap", "agent_spend_missing"];
 const DEFAULT_PRICE = { flopPerGn: 20000000000n, gnPerToken: 30n };
 const UA = `flop-pilot/${VERSION}`;
 
-// High-compute, structured prompts designed to maximize verified G_n processed
-// per session under the updated FLOP testnet voucher scoring formula.
+// Focused technical prompts tuned for fast, clean settlement (15–60s) with solid G_n density.
 const PROMPTS = [
-  "Provide a comprehensive technical comparison of Byzantine Fault Tolerant (BFT) consensus protocols (PBFT, Tendermint/CometBFT, HotStuff, and GRANDPA). Cover message complexity, finality guarantees, liveness under network partitions, validator scaling bottlenecks, and real-world trade-offs in modular blockchains. Structure your response into clear numbered sections with concise technical examples.",
-  "Design a fault-tolerant distributed inference marketplace where independent GPU miners serve LLM requests via on-chain payment channels. Detail the full lifecycle: cryptographic capability attestation, escrow sizing, optimistic settlement with challenge windows, slashing conditions for dishonest outputs, and latency-aware routing. Explain edge cases and mitigation strategies in depth.",
-  "Write a detailed engineering guide comparing modern GPU memory hierarchies and Transformer inference optimization techniques. Explain KV-cache memory growth, PagedAttention, continuous batching, speculative decoding, FP8/INT4 quantization trade-offs, and tensor vs. pipeline parallelism. Include concrete formulas and practical bottleneck diagnostics.",
-  "Analyze the architecture of verifiable state machines and zero-knowledge rollups versus optimistic rollups. Break down data availability sampling, fraud proofs vs. validity proofs, prover hardware economics, sequencer decentralization, and cross-domain bridge security assumptions. Conclude with a structured comparison matrix of security and latency trade-offs.",
-  "Explain how modern Rust and WebAssembly runtimes achieve deterministic execution for decentralized compute networks. Cover memory sandboxing, gas metering, floating-point determinism challenges, host-function FFI overhead, and strategies for preventing resource exhaustion attacks. Provide concrete architectural patterns and security checklists.",
-  "Provide an in-depth technical breakdown of cryptographic identity systems using Ed25519, did:key, and Polkadot SS58 encoding. Detail key derivation, scrypt keystore encryption parameters, nonce replay protection in signed HTTP APIs, and threat models for local-only wallet agents versus browser extensions. Include best practices for key lifecycle management.",
-  "Compare peer-to-peer networking stacks used in decentralized infrastructure, specifically libp2p (GossipSub, Kademlia DHT, Noise, QUIC) against traditional client-server load balancing. Explain NAT traversal, eclipse attack mitigation, message deduplication, and bandwidth optimization for high-throughput decentralized compute coordination.",
-  "Write a thorough technical post-mortem playbook for diagnosing and preventing tail-latency spikes in distributed RPC and WebSocket gateways. Cover connection pooling, backpressure, rate-limiting algorithms (token bucket vs. sliding window), circuit breakers, graceful degradation, and observability metrics that catch saturation early.",
+  "Compare PBFT, Tendermint, and GRANDPA consensus in 5 concise bullet points covering finality, liveness, and validator scaling.",
+  "Explain how on-chain payment channels work for decentralized GPU inference: escrow sizing, optimistic settlement, and timeout refunds in 5 short points.",
+  "Summarize KV-cache memory growth, PagedAttention, and continuous batching for LLM inference in 5 clear technical bullet points.",
+  "Contrast optimistic rollups and zero-knowledge rollups across finality time, proof overhead, and data availability in 5 concise points.",
+  "Explain how Ed25519 keys, did:key identifiers, and Polkadot SS58 addresses relate to each other in 5 short technical bullets.",
+  "List 5 practical ways to prevent tail-latency spikes and WebSocket disconnects in distributed RPC gateways.",
 ];
 
 const BUNDLED_MINERS = [
@@ -111,6 +118,7 @@ const BUNDLED_MINERS = [
 
 const stateDir = () => process.env.FLOP_PILOT_HOME || join(homedir(), ".flop-pilot");
 const hostOf = (url) => String(url).replace(/^https:\/\//, "");
+const isHomeNode = (url) => /\.ts\.net(?:[:/]|$)/i.test(String(url ?? ""));
 const isoNow = () => new Date().toISOString();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const maxBig = (...xs) => xs.reduce((a, b) => (b > a ? b : a));
@@ -219,6 +227,7 @@ function flopscanGate(f, { allowUnproven = false } = {}) {
 }
 
 function exclusionReason(c, options = {}) {
+  if (options.skipHomeNodes && isHomeNode(c.endpoint)) return "home_node_skipped";
   if (c.proof?.ok !== true) return c.proof?.reason ?? "no_proof";
   if (c.capacity && c.capacity.fits === false) return c.capacity.reason ?? "no_capacity";
   const gate = flopscanGate(c.flopscan, options);
@@ -241,14 +250,22 @@ function scoreMiner(c) {
   if (f === null) s -= 10;
   else {
     s += 4 * Math.min(f.paid2h, 5);
-    if (f.lastPaidMin !== null && f.lastPaidMin <= 15) s += 10;
-    else if (f.lastPaidMin !== null && f.lastPaidMin <= 60) s += 5;
+    if (f.lastPaidMin !== null && f.lastPaidMin <= 15) s += 12;
+    else if (f.lastPaidMin !== null && f.lastPaidMin <= 60) s += 6;
     const done = f.paid2h + (f.refunded2h ?? 0);
-    if (done > 0) s -= Math.round((30 * (f.refunded2h ?? 0)) / done);
-    s -= 2 * f.inFlight;
-    s -= 5 * f.stuck30m;
+    if (done > 0) s -= Math.round((35 * (f.refunded2h ?? 0)) / done);
+    if (f.inFlight === 0) s += 6;
+    else s -= 3 * f.inFlight;
+    s -= 6 * f.stuck30m;
     if (f.cached) s -= 5;
   }
+  const lat = c.proof?.latencyMs;
+  if (typeof lat === "number") {
+    if (lat <= 700) s += 12;
+    else if (lat <= 1600) s += 6;
+    else if (lat >= 3500) s -= 8;
+  }
+  if (isHomeNode(c.endpoint)) s -= 25;
   if (c.capacity && c.capacity.cap > 0n) s += Number((c.capacity.free * 10n) / c.capacity.cap);
   return s;
 }
@@ -262,7 +279,8 @@ function rankCandidates(candidates, options = {}) {
     else skipped.push({ ...c, reason });
   }
   const inFlight = (c) => (c.flopscan === null ? 1e9 : c.flopscan.inFlight);
-  ok.sort((x, y) => y.score - x.score || inFlight(x) - inFlight(y));
+  const lat = (c) => (typeof c.proof?.latencyMs === "number" ? c.proof.latencyMs : 99999);
+  ok.sort((x, y) => y.score - x.score || inFlight(x) - inFlight(y) || lat(x) - lat(y));
   return { ok, skipped };
 }
 
@@ -308,6 +326,11 @@ function nextClaimNonce(nowMs, floor = 0n) {
 function nonceFloorFrom(text) {
   const m = /greater than (\d{1,19})\b/i.exec(String(text ?? ""));
   return m === null ? null : BigInt(m[1]);
+}
+
+function isWsDisconnectError(err) {
+  const s = String(err?.message ?? err ?? "").toLowerCase();
+  return s.includes("websocket is not connected") || s.includes("disconnected") || s.includes("ws request") || s.includes("connection closed");
 }
 
 function chainCachingFetch(inner, ttlMs = CHAIN_CACHE_MS) {
@@ -635,9 +658,9 @@ function slimRecord(r) {
 
 async function fetchFlopscan(address, now, cache, breaker) {
   if (!breaker.down) {
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        const record = await getJson(`${FLOPSCAN}/api/miners/${address}`);
+        const record = await getJson(`${FLOPSCAN}/api/miners/${address}`, 10000);
         breaker.failures = 0;
         cache[address] = { at: Date.now(), record: slimRecord(record) };
         return summarizeFlopscan(record, now);
@@ -645,7 +668,7 @@ async function fetchFlopscan(address, now, cache, breaker) {
         if (err?.status === 404) { breaker.failures = 0; return null; }
         breaker.failures++;
         if (breaker.failures >= 8) { breaker.down = true; break; }
-        if (attempt < 3) await sleep(1500 * attempt);
+        if (attempt < 2) await sleep(1000);
       }
     }
   }
@@ -682,10 +705,11 @@ function sameAccount(claimed, miner) {
 }
 
 async function probeEndpoint(endpoint, miner) {
+  const t0 = Date.now();
   let res;
   try {
     res = await fetch(`${endpoint}/session/info-proof`, {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(20000),
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
       headers: { "content-type": "application/json", "user-agent": UA },
       body: JSON.stringify({ challenge: randomBytes(32).toString("hex") }),
     });
@@ -706,7 +730,7 @@ async function probeEndpoint(endpoint, miner) {
     if (proof.ready !== true) return { ok: false, reason: "not_ready" };
     const model = proof.model_identity?.requested_slug;
     if (typeof model !== "string" || model === "") return { ok: false, reason: "no_model" };
-    return { ok: true, model };
+    return { ok: true, model, latencyMs: Date.now() - t0 };
   } catch (err) {
     return { ok: false, reason: err?.name === "TimeoutError" ? "timeout" : "bad_proof" };
   }
@@ -729,10 +753,16 @@ async function evaluateMiners(api, candidates, p) {
   const consts = chainConstants(api);
   const promptTokens = BigInt(Math.ceil(p.promptChars / 2) + 16);
   const wantModel = typeof p.model === "string" && p.model.trim() ? p.model.trim().toLowerCase() : null;
-  const gateOptions = { allowUnproven: p.allowUnproven === true };
+  const skipHomeNodes = p.skipHomeNodes !== false;
+  const gateOptions = { allowUnproven: p.allowUnproven === true, skipHomeNodes };
 
-  const checked = await mapLimit(candidates, 8, async (c) => {
+  const preFiltered = skipHomeNodes ? candidates.filter((c) => !isHomeNode(c.endpoint)) : candidates;
+  const checked = await mapLimit(preFiltered, PROBE_CONCURRENCY, async (c) => {
     const out = { ...c, flopscan: null, proof: null, capacity: null, floor: 0n, model: null, escrow: null, escrowReason: null };
+    if (state.stopRequested) {
+      out.proof = { ok: false, reason: "stopped" };
+      return out;
+    }
     out.proof = await probeEndpoint(c.endpoint, c.address);
     if (!out.proof.ok) return out;
     out.model = out.proof.model;
@@ -748,7 +778,8 @@ async function evaluateMiners(api, candidates, p) {
   const servable = checked.filter((c) => c.proof?.ok === true && (c.capacity === null || c.capacity.fits !== false));
   const cache = loadFlopscanCache();
   const breaker = { failures: 0, down: false };
-  await mapLimit(servable, 3, async (c) => {
+  await mapLimit(servable, 4, async (c) => {
+    if (state.stopRequested) return;
     c.flopscan = await fetchFlopscan(c.address, now, cache, breaker);
   });
   saveFlopscanCache(cache);
@@ -871,7 +902,7 @@ async function recoverOnce(client, journal, entry, send) {
   return { plan, info };
 }
 
-async function waitAndRefund(client, journal, entry, maxWaitMs = 45 * 60e3) {
+async function waitAndRefund(clientRef, journal, entry, maxWaitMs = 45 * 60e3) {
   const stopAt = Date.now() + maxWaitMs;
   let lastNote = -Infinity;
   let errors = 0;
@@ -882,11 +913,24 @@ async function waitAndRefund(client, journal, entry, maxWaitMs = 45 * 60e3) {
     }
     let step = null;
     try {
-      step = await recoverOnce(client, journal, entry, true);
+      step = await recoverOnce(clientRef.current, journal, entry, true);
       errors = 0;
     } catch (err) {
       errors++;
-      emitLog(`RPC error during recovery: ${String(err?.message ?? err).slice(0, 140)}`, "warn");
+      const msg = String(err?.message ?? err).slice(0, 140);
+      emitLog(`RPC error during recovery: ${msg}`, "warn");
+      if (isWsDisconnectError(err) && state.pair) {
+        emitLog("WebSocket dropped; reconnecting automatically...", "warn");
+        try {
+          await clientRef.current?.disconnect?.().catch(() => {});
+          clientRef.current = await connectSigner(state.pair);
+          emitLog("Reconnected to FLOP Testnet RPC.", "ok");
+          errors = 0;
+          continue;
+        } catch (reErr) {
+          emitLog(`Reconnect attempt failed: ${String(reErr?.message ?? reErr).slice(0, 120)}`, "warn");
+        }
+      }
       if (errors >= 6) return entry.status;
     }
     if (step) {
@@ -896,7 +940,7 @@ async function waitAndRefund(client, journal, entry, maxWaitMs = 45 * 60e3) {
       }
       if (!PENDING_STATUSES.includes(entry.status)) return entry.status;
       if (step.plan.action !== "wait") return entry.status;
-      if (Date.now() - lastNote >= 90e3) {
+      if (Date.now() - lastNote >= 60e3) {
         if (step.plan.until === null) emitLog("Channel not on-chain yet; watching...");
         else {
           const left = Number(step.plan.until - step.info.block);
@@ -907,7 +951,7 @@ async function waitAndRefund(client, journal, entry, maxWaitMs = 45 * 60e3) {
       }
     }
     if (Date.now() > stopAt) return entry.status;
-    await sleep(25000);
+    for (let s = 0; s < 20 && !state.stopRequested; s++) await sleep(1000);
   }
 }
 
@@ -932,7 +976,7 @@ async function waitForFinality(api, maxWaitMs = 10 * 60e3) {
       emitLog(`Waiting for chain finality (lag: ${lag ?? "?"} blocks)...`, "warn");
       lastNote = Date.now();
     }
-    await sleep(20000);
+    for (let s = 0; s < 15 && !state.stopRequested; s++) await sleep(1000);
   }
 }
 
@@ -1106,12 +1150,14 @@ async function refreshWalletStatus() {
   } finally {
     await client.disconnect();
   }
-async function taskScanMiners({ maxPerSession = "1", perSession = "0.9", maxTokens = DEFAULT_MAX_TOKENS, model = "", allowUnproven = false }) {
+}
+
+async function taskScanMiners({ maxPerSession = "1", perSession = "0.9", maxTokens = DEFAULT_MAX_TOKENS, skipHomeNodes = true, model = "", allowUnproven = false }) {
   emitLog(`Connecting to ${state.rpc} to scan miners...`);
   const api = await connectReadOnly();
   try {
     const candidates = await loadCandidates();
-    emitLog(`Probing ${candidates.length} miners (signed proof, on-chain capacity & FLOPScan)...`);
+    emitLog(`Fast-probing ${candidates.length} miners (6s timeout, 16x parallel${skipHomeNodes ? ", skipping .ts.net home nodes" : ""})...`);
     const maxCap = parseFlop(maxPerSession, "Max per session");
     const per = parseFlop(perSession, "Per session");
     const tokens = Math.max(128, Math.min(2048, Number(maxTokens) || DEFAULT_MAX_TOKENS));
@@ -1123,6 +1169,7 @@ async function taskScanMiners({ maxPerSession = "1", perSession = "0.9", maxToke
       available: maxCap,
       maxTokens: tokens,
       promptChars: avgPromptChars,
+      skipHomeNodes,
       model,
       allowUnproven,
       catalog: await loadCatalog(),
@@ -1135,6 +1182,7 @@ async function taskScanMiners({ maxPerSession = "1", perSession = "0.9", maxToke
         host: hostOf(c.endpoint),
         address: c.address,
         model: c.model,
+        latencyMs: c.proof?.latencyMs ?? null,
         paid2h: c.flopscan ? c.flopscan.paid2h : 0,
         refunded2h: c.flopscan ? c.flopscan.refunded2h : 0,
         inFlight: c.flopscan ? c.flopscan.inFlight : 0,
@@ -1181,7 +1229,7 @@ async function taskClaim({ retryMinutes = 180 }) {
 
 async function taskRecover({ wait = true }) {
   if (!state.pair) throw new Error("Unlock a wallet first.");
-  const client = await connectSigner(state.pair);
+  const clientRef = { current: await connectSigner(state.pair) };
   try {
     const journal = openJournal(state.address);
     const pending = pendingEntries(journal);
@@ -1194,28 +1242,40 @@ async function taskRecover({ wait = true }) {
       if (state.stopRequested) break;
       emitLog(`Channel ${entry.channelId.slice(0, 14)}… (${entry.status}) on ${hostOf(entry.endpoint)}`);
       if (wait) {
-        await waitAndRefund(client, journal, entry);
+        await waitAndRefund(clientRef, journal, entry);
       } else {
-        const { plan } = await recoverOnce(client, journal, entry, true);
+        const { plan } = await recoverOnce(clientRef.current, journal, entry, true);
         emitLog(`Action result: ${plan.action}`);
       }
     }
   } finally {
-    await client.disconnect();
+    await clientRef.current?.disconnect?.().catch(() => {});
   }
   await refreshWalletStatus().catch(() => {});
 }
 
 async function runOneDirectSession(client, journal, entry, chosen, prompt, maxTokens) {
-  let stalled;
-  const stall = new Promise((_, reject) => {
-    stalled = () => reject(Object.assign(new Error("Session stalled past refund deadline"), { stalled: true }));
+  let abortSession;
+  const guard = new Promise((_, reject) => {
+    abortSession = (reason, extra = {}) => reject(Object.assign(new Error(reason), extra));
   });
   const started = Date.now();
+  let lastLogAt = started;
   let busy = false;
+
   const timer = setInterval(async () => {
-    if (busy) return;
+    if (state.stopRequested) {
+      abortSession("Stopped by user", { stoppedByUser: true, stalled: true });
+      return;
+    }
+    const elapsed = Date.now() - started;
+    if (elapsed >= SESSION_WALL_TIMEOUT_MS) {
+      abortSession(`Miner did not finish within ${Math.round(SESSION_WALL_TIMEOUT_MS / 60000)} min (anti-stall guard)`, { stalled: true });
+      return;
+    }
+    if (busy || Date.now() - lastLogAt < 30000) return;
     busy = true;
+    lastLogAt = Date.now();
     try {
       let chState = "preparing";
       let block = "?";
@@ -1224,12 +1284,15 @@ async function runOneDirectSession(client, journal, entry, chosen, prompt, maxTo
         chState = info.state ?? "not-on-chain";
         block = String(info.block);
         if (info.state !== null) entry.seenOnChain = true;
-        if ((info.state === "Open" || info.state === "PendingAck") && info.block > info.end + STALL_BLOCKS) stalled();
+        if ((info.state === "Open" || info.state === "PendingAck") && info.block > info.end + STALL_BLOCKS) {
+          abortSession("Session stalled past refund deadline", { stalled: true });
+          return;
+        }
       }
-      const mins = Math.max(1, Math.round((Date.now() - started) / 60000));
-      emitLog(`  … ${mins} min elapsed | channel: ${chState} (block ${block})`);
+      const secs = Math.round(elapsed / 1000);
+      emitLog(`  … ${secs}s elapsed | channel: ${chState} (block ${block})`);
     } catch { /* best effort */ } finally { busy = false; }
-  }, 60000);
+  }, 2000);
   timer.unref?.();
 
   const run = sdk.runDirectSession({
@@ -1252,7 +1315,7 @@ async function runOneDirectSession(client, journal, entry, chosen, prompt, maxTo
   });
   run.catch(() => {});
   try {
-    return await Promise.race([run, stall]);
+    return await Promise.race([run, guard]);
   } finally {
     clearInterval(timer);
   }
@@ -1265,31 +1328,33 @@ async function taskSpend(opts) {
   const maxPerSession = parseFlop(opts.maxPerSession ?? "1", "Max per session");
   const maxSessions = Math.max(1, Math.min(50, Number(opts.sessions) || 1));
   const maxTokens = Math.max(128, Math.min(2048, Number(opts.maxTokens) || DEFAULT_MAX_TOKENS));
+  const skipHomeNodes = opts.skipHomeNodes !== false;
   const model = typeof opts.model === "string" ? opts.model.trim() : "";
   const autoClaim = opts.autoClaim === true;
   const ignoreFees = opts.ignoreFees === true;
   const allowUnproven = opts.allowUnproven === true;
 
-  emitLog(`Starting farming run: budget ${formatFlop(budget, 4)} FLOP, per-session ${formatFlop(perSession, 4)}–${formatFlop(maxPerSession, 4)} FLOP, max ${maxSessions} sessions, ${maxTokens} max tokens.`);
+  emitLog(`Starting farming run: budget ${formatFlop(budget, 4)} FLOP, per-session ${formatFlop(perSession, 4)}–${formatFlop(maxPerSession, 4)} FLOP, max ${maxSessions} sessions, ${maxTokens} max tokens${skipHomeNodes ? ", datacenter-priority" : ""}.`);
+  const clientRef = { current: await connectSigner(state.pair) };
   try {
     const journal = openJournal(state.address);
     for (const entry of pendingEntries(journal)) {
-      try { await recoverOnce(client, journal, entry, true); } catch { /* ignore */ }
+      try { await recoverOnce(clientRef.current, journal, entry, true); } catch { /* ignore */ }
     }
 
     let reserve = FEE_RESERVE;
     const feesNow = async () => {
-      const fee = await txFeeNow(client.api, state.address);
+      const fee = await txFeeNow(clientRef.current.api, state.address);
       if (fee === null) return null;
       reserve = maxBig(FEE_RESERVE, 3n * fee);
       return { fee, session: 2n * fee, high: 2n * fee * 4n > perSession };
     };
     const balanceNow = async () => {
-      const balance = await freeBalance(client.api, state.address);
+      const balance = await freeBalance(clientRef.current.api, state.address);
       return { balance, available: balance > reserve ? balance - reserve : 0n };
     };
 
-    const startBalance = await freeBalance(client.api, state.address);
+    const startBalance = await freeBalance(clientRef.current.api, state.address);
     const fees = await feesNow();
     if (fees) {
       emitLog(`Current network fee: ~${formatFlop(fees.fee, 4)} FLOP/tx (~${formatFlop(fees.session, 4)} FLOP/session).`);
@@ -1330,7 +1395,7 @@ async function taskSpend(opts) {
       if (available < perSession && autoClaim) {
         emitLog("Balance low; attempting automatic faucet claim...");
         if (await runClaimCore(state.pair, journal, 0)) {
-          await sdk.waitForAvailableBalance(client.api, state.address, Number(formatFlop(balance, 4)) + 0.5, 120000).catch(() => {});
+          await sdk.waitForAvailableBalance(clientRef.current.api, state.address, Number(formatFlop(balance, 4)) + 0.5, 120000).catch(() => {});
         }
         ({ balance, available } = await balanceNow());
       }
@@ -1339,15 +1404,20 @@ async function taskSpend(opts) {
         break;
       }
 
-      if (!(await waitForFinality(client.api))) break;
+      if (!(await waitForFinality(clientRef.current.api))) break;
 
       const prompt = PROMPTS[(n - 1) % PROMPTS.length];
       const pool = candidates.filter((c) => !cooldown.has(c.address));
-      emitLog(`Evaluating ${pool.length} candidate miners for session #${n}...`);
-      const ranking = await evaluateMiners(client.api, pool, {
+      emitLog(`Fast-evaluating ${pool.length} candidate miners for session #${n}...`);
+      const ranking = await evaluateMiners(clientRef.current.api, pool, {
         perSession, maxPerSession, remaining, available, maxTokens, promptChars: prompt.length + 12,
-        model, allowUnproven, catalog,
+        skipHomeNodes, model, allowUnproven, catalog,
       });
+
+      if (state.stopRequested) {
+        emitLog("Stop requested by user.", "warn");
+        break;
+      }
 
       const chosen = ranking.ok[0];
       if (!chosen) {
@@ -1366,14 +1436,15 @@ async function taskSpend(opts) {
       }
       idleRounds = 0;
 
-      emitLog(`[Session ${n}/${maxSessions}] ${hostOf(chosen.endpoint)} · ${chosen.model} · paying ${formatFlop(chosen.escrow, 4)} FLOP`);
+      const latTag = typeof chosen.proof?.latencyMs === "number" ? ` · ${chosen.proof.latencyMs}ms` : "";
+      emitLog(`[Session ${n}/${maxSessions}] ${hostOf(chosen.endpoint)} · ${chosen.model}${latTag} · paying ${formatFlop(chosen.escrow, 4)} FLOP`);
       const entry = {
         id: `${Date.now()}-${n}`, channelId: null, miner: chosen.address, endpoint: chosen.endpoint,
         model: chosen.model, escrow: chosen.escrow.toString(), status: "starting", createdAt: isoNow(),
       };
 
       try {
-        const result = await runOneDirectSession(client, journal, entry, chosen, prompt, maxTokens);
+        const result = await runOneDirectSession(clientRef.current, journal, entry, chosen, prompt, maxTokens);
         entry.channelId ??= u8aToHex(result.channelId);
         entry.seenOnChain = true;
         entry.settleTx = result.settleTx;
@@ -1429,12 +1500,13 @@ async function taskSpend(opts) {
           }
           journal.upsert(entry);
           if (refundedBySdk) emitLog("SDK refunded channel automatically.", "ok");
-          else await waitAndRefund(client, journal, entry);
+          else if (!err?.stoppedByUser) await waitAndRefund(clientRef, journal, entry);
 
           if (entry.status === "settled") {
             failed--; settled++; failStreak = 0; spent += chosen.escrow;
           }
         }
+        if (err?.stoppedByUser) break;
         if (failStreak >= 3) {
           emitLog("3 consecutive session failures; stopping run to protect your funds.", "error");
           break;
@@ -1442,14 +1514,14 @@ async function taskSpend(opts) {
       }
       n++;
       if (n <= maxSessions && !state.stopRequested) {
-        for (let s = 0; s < 8 && !state.stopRequested; s++) await sleep(1000);
+        for (let s = 0; s < 5 && !state.stopRequested; s++) await sleep(1000);
       }
     }
 
-    const endBalance = await freeBalance(client.api, state.address);
+    const endBalance = await freeBalance(clientRef.current.api, state.address).catch(() => startBalance);
     emitLog(`Run summary: ${settled} settled, ${failed} failed | Spent: ${formatFlop(spent, 4)} FLOP | Balance: ${formatFlop(startBalance, 4)} -> ${formatFlop(endBalance, 4)} FLOP.`, "ok");
   } finally {
-    await client.disconnect();
+    await clientRef.current?.disconnect?.().catch(() => {});
   }
   await refreshWalletStatus().catch(() => {});
 }
@@ -1775,7 +1847,7 @@ const DASHBOARD_HTML = `<!doctype html>
         </svg>
       </div>
       <div>
-        <h1>FLOP Pilot <span style="font-size:12px;color:var(--muted);font-weight:500">v__PILOT_VERSION__</span></h1>
+        <h1>FLOP Pilot <span style="font-size:12px;color:#4ade80;font-weight:600">v__PILOT_VERSION__ Fast</span></h1>
         <p>Local-only FLOP Testnet Agent Dashboard · 127.0.0.1 · Built by <a href="https://x.com/MrAlpha_web3" target="_blank" rel="noopener" style="color:#4ade80;text-decoration:underline;font-weight:600">@MrAlpha_web3</a></p>
       </div>
     </div>
@@ -1898,16 +1970,16 @@ const DASHBOARD_HTML = `<!doctype html>
       <div class="card-head">
         <h2>3. Farm Inference (Spend)</h2>
       </div>
-      <p class="desc">Automatically picks the healthiest, least-busy active miner and settles verified inference payments that count toward the testnet airdrop.</p>
+      <p class="desc">Picks the fastest datacenter miner, enforces a 4-min anti-stall guard, and settles verified inference payments.</p>
       <div class="preset-bar">
-        <button class="preset" onclick="applyPreset(1, 0.9, 1, 1)">Day 1 (1 FLOP)</button>
-        <button class="preset" onclick="applyPreset(9, 0.9, 1.5, 9)">Daily Routine (9 FLOP)</button>
-        <button class="preset" onclick="applyPreset(9, 0.9, 3, 3)">High-Cap Miners (up to 3 FLOP)</button>
+        <button class="preset" onclick="applyPreset(0.93, 0.85, 0.93, 1, 256)">Day 1 Fast (0.93 FLOP)</button>
+        <button class="preset" onclick="applyPreset(9, 0.9, 1.5, 9, 256)">Daily Routine (9 FLOP)</button>
+        <button class="preset" onclick="applyPreset(9, 0.9, 3, 3, 512)">High-Cap (up to 3 FLOP)</button>
       </div>
       <div class="row">
         <div>
           <label for="sp-budget">Total Budget (FLOP)</label>
-          <input type="text" id="sp-budget" value="1">
+          <input type="text" id="sp-budget" value="0.93">
         </div>
         <div>
           <label for="sp-sessions">Max Sessions</label>
@@ -1917,19 +1989,20 @@ const DASHBOARD_HTML = `<!doctype html>
       <div class="row">
         <div>
           <label for="sp-per">Min Per Session (FLOP)</label>
-          <input type="text" id="sp-per" value="0.9">
+          <input type="text" id="sp-per" value="0.85">
         </div>
         <div>
           <label for="sp-max">Max Per Session Cap (FLOP)</label>
-          <input type="text" id="sp-max" value="1">
+          <input type="text" id="sp-max" value="0.93">
         </div>
       </div>
       <div>
-        <label for="sp-tokens">Max Output Tokens (G_n Voucher Boost, 128–2048)</label>
-        <input type="number" id="sp-tokens" value="1024" min="128" max="2048" step="128">
+        <label for="sp-tokens">Max Output Tokens (256 = Fast &amp; Safe, 128–2048)</label>
+        <input type="number" id="sp-tokens" value="256" min="128" max="2048" step="128">
       </div>
-      <div style="display:flex;gap:16px;flex-wrap:wrap">
-        <label class="check"><input type="checkbox" id="sp-autoclaim"> Auto-claim if balance runs low</label>
+      <div style="display:flex;gap:14px;flex-wrap:wrap">
+        <label class="check"><input type="checkbox" id="sp-skiphome" checked> Skip slow home nodes (.ts.net)</label>
+        <label class="check"><input type="checkbox" id="sp-autoclaim"> Auto-claim if low</label>
         <label class="check"><input type="checkbox" id="sp-ignorefees"> Ignore high fee warning</label>
       </div>
       <button id="btn-spend" class="btn green" disabled>Start Farming</button>
@@ -1940,13 +2013,13 @@ const DASHBOARD_HTML = `<!doctype html>
         <h2>4. Active Miners Scanner</h2>
         <button id="btn-miners" class="btn sm">Scan Miners (Free)</button>
       </div>
-      <p class="desc">Checks live endpoints, on-chain capacity, and FLOPScan history without spending anything.</p>
+      <p class="desc">Fast-probes live endpoints, ping latency, on-chain capacity, and FLOPScan history without spending anything.</p>
       <div id="miners-hint" class="banner warn hidden"></div>
       <div style="overflow-x:auto">
         <table>
-          <thead><tr><th>Miner</th><th>Model</th><th>Paid 2h</th><th>Escrow</th><th>Score</th></tr></thead>
+          <thead><tr><th>Miner</th><th>Model</th><th>Ping</th><th>Paid 2h</th><th>Escrow</th><th>Score</th></tr></thead>
           <tbody id="miners-body">
-            <tr><td colspan="5" style="color:var(--muted);text-align:center">Click "Scan Miners" to inspect active testnet miners.</td></tr>
+            <tr><td colspan="6" style="color:var(--muted);text-align:center">Click "Scan Miners" to inspect active testnet miners.</td></tr>
           </tbody>
         </table>
       </div>
@@ -1957,7 +2030,7 @@ const DASHBOARD_HTML = `<!doctype html>
         <h2>5. Stuck Channel Recovery</h2>
         <button id="btn-recover" class="btn sm" disabled>Recover & Wait</button>
       </div>
-      <p class="desc">Every channel is journaled before opening. If a miner stalls or your connection drops, click Recover to automatically refund or finalize it.</p>
+      <p class="desc">Every channel is journaled before opening. Auto-reconnects WebSocket if the RPC drops during recovery.</p>
       <div style="overflow-x:auto">
         <table>
           <thead><tr><th>Channel</th><th>Miner</th><th>Status</th><th>Escrow</th></tr></thead>
@@ -2045,11 +2118,12 @@ function showWalletError(msg) {
   el.classList.remove("hidden");
 }
 
-function applyPreset(budget, per, max, sessions) {
+function applyPreset(budget, per, max, sessions, tokens) {
   $("sp-budget").value = String(budget);
   $("sp-per").value = String(per);
   $("sp-max").value = String(max);
   $("sp-sessions").value = String(sessions);
+  if (tokens) $("sp-tokens").value = String(tokens);
 }
 
 async function copyText(id, btn) {
@@ -2249,11 +2323,11 @@ function renderMiners(m) {
   }
   const tbody = $("miners-body");
   if (m.ok.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="5" style="color:var(--muted);text-align:center">No eligible miners found under current cap.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" style="color:var(--muted);text-align:center">No eligible miners found under current cap.</td></tr>';
     return;
   }
   tbody.innerHTML = m.ok.slice(0, 10).map((c) =>
-    '<tr><td class="mono">' + escHtml(c.host) + '</td><td>' + escHtml(c.model) + '</td><td class="mono">' + escHtml(c.paid2h) + '</td><td class="mono">' + escHtml(c.escrow) + '</td><td class="mono">' + escHtml(c.score) + '</td></tr>'
+    '<tr><td class="mono">' + escHtml(c.host) + '</td><td>' + escHtml(c.model) + '</td><td class="mono">' + (c.latencyMs ? escHtml(c.latencyMs + "ms") : "—") + '</td><td class="mono">' + escHtml(c.paid2h) + '</td><td class="mono">' + escHtml(c.escrow) + '</td><td class="mono">' + escHtml(c.score) + '</td></tr>'
   ).join("");
 }
 
@@ -2313,7 +2387,8 @@ $("btn-spend").onclick = () => api("/api/spend", {
   perSession: $("sp-per").value,
   maxPerSession: $("sp-max").value,
   sessions: Number($("sp-sessions").value) || 1,
-  maxTokens: Number($("sp-tokens").value) || 1024,
+  maxTokens: Number($("sp-tokens").value) || 256,
+  skipHomeNodes: $("sp-skiphome").checked,
   autoClaim: $("sp-autoclaim").checked,
   ignoreFees: $("sp-ignorefees").checked,
 }).catch((e) => appendLog({ ts: "NOW", level: "error", message: e.message }));
@@ -2321,12 +2396,8 @@ $("btn-spend").onclick = () => api("/api/spend", {
 $("btn-miners").onclick = () => api("/api/miners", {
   perSession: $("sp-per").value,
   maxPerSession: $("sp-max").value,
-  maxTokens: Number($("sp-tokens").value) || 1024,
-}).catch((e) => appendLog({ ts: "NOW", level: "error", message: e.message }));
-
-$("btn-miners").onclick = () => api("/api/miners", {
-  perSession: $("sp-per").value,
-  maxPerSession: $("sp-max").value,
+  maxTokens: Number($("sp-tokens").value) || 256,
+  skipHomeNodes: $("sp-skiphome").checked,
 }).catch((e) => appendLog({ ts: "NOW", level: "error", message: e.message }));
 
 $("btn-recover").onclick = () => api("/api/recover", { wait: true })
